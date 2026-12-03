@@ -78,6 +78,7 @@ pub enum Input {
     LockUnlockHotkey,
     /// An Offset hotkey: the Offset change in ms.
     OffsetHotkey(i64),
+    NextCandidateHotkey,
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
@@ -96,6 +97,7 @@ const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
 const HOTKEY_LYRICS_EARLIER: i32 = 3;
 const HOTKEY_LYRICS_LATER: i32 = 4;
+const HOTKEY_NEXT_CANDIDATE: i32 = 5;
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 const GEAR_GAP: i32 = 4; // px between the bar and the gear
@@ -209,6 +211,7 @@ impl LyricBar {
             (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock),
             (HOTKEY_LYRICS_EARLIER, &hotkeys.lyrics_earlier),
             (HOTKEY_LYRICS_LATER, &hotkeys.lyrics_later),
+            (HOTKEY_NEXT_CANDIDATE, &hotkeys.next_candidate),
         ] {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
@@ -264,12 +267,14 @@ impl LyricBar {
         const START_WITH_WINDOWS: usize = 4;
         const QUIT: usize = 5;
         const LYRICS_FOLDER: usize = 6;
-        const GENERATE_LYRICS: usize = 7;
+        const NEXT_CANDIDATE: usize = 7;
+        const GENERATE_LYRICS: usize = 8;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let _ = AppendMenuW(menu, MF_STRING, SHOW_HIDE, w!("Show / hide"));
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
+            let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
@@ -290,6 +295,7 @@ impl LyricBar {
             let input = match chosen {
                 SHOW_HIDE => Input::ShowHideHotkey,
                 LOCKED => Input::LockUnlockHotkey,
+                NEXT_CANDIDATE => Input::NextCandidateHotkey,
                 OPEN_CONFIG => Input::OpenConfig,
                 LYRICS_FOLDER => Input::ChangeLyricsFolder,
                 START_WITH_WINDOWS => Input::StartWithWindows,
@@ -518,6 +524,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 HOTKEY_LOCK_UNLOCK => push(Input::LockUnlockHotkey),
                 HOTKEY_LYRICS_EARLIER => push(Input::OffsetHotkey(500)),
                 HOTKEY_LYRICS_LATER => push(Input::OffsetHotkey(-500)),
+                HOTKEY_NEXT_CANDIDATE => push(Input::NextCandidateHotkey),
                 _ => {}
             }
             LRESULT(0)

@@ -41,6 +41,7 @@ pub struct Hotkeys {
     pub lyrics_earlier: String,
     /// Offset −0.5 s: every line shows 0.5 s later.
     pub lyrics_later: String,
+    pub next_candidate: String,
 }
 
 impl Default for Config {
@@ -66,6 +67,7 @@ impl Default for Hotkeys {
             lock_unlock: "Ctrl+Alt+L".into(),
             lyrics_earlier: "Ctrl+Alt+Z".into(),
             lyrics_later: "Ctrl+Alt+X".into(),
+            next_candidate: "Ctrl+Alt+N".into(),
         }
     }
 }
@@ -88,7 +90,7 @@ impl Config {
             return Err("font must not be empty".into());
         }
         c.rgb()?;
-        for combo in [&c.hotkeys.show_hide, &c.hotkeys.lock_unlock, &c.hotkeys.lyrics_earlier, &c.hotkeys.lyrics_later] {
+        for combo in [&c.hotkeys.show_hide, &c.hotkeys.lock_unlock, &c.hotkeys.lyrics_earlier, &c.hotkeys.lyrics_later, &c.hotkeys.next_candidate] {
             parse_hotkey(combo)?;
         }
         Ok(c)

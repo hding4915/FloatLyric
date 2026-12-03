@@ -131,6 +131,7 @@ where
                     core.handle(Event::ToggleShown);
                 }
                 Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
+                Input::NextCandidateHotkey => events.push(Event::NextCandidate),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -191,6 +192,13 @@ to
                         std::thread::spawn(move || {
                             let found = core::lookup(&track, &*store, &*source);
                             let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::FetchCandidates(track) => {
+                        let (tx, source) = (tx.clone(), source.clone());
+                        std::thread::spawn(move || {
+                            let found = core::candidates(&track, &*source);
+                            let _ = tx.send(Event::CandidatesResolved(track, found));
                         });
                     }
                     Effect::SaveLyrics(track, l) => store.save(&track, &l), // one small file write
