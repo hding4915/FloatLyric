@@ -34,6 +34,10 @@ pub struct Position {
 pub struct Hotkeys {
     pub show_hide: String,
     pub lock_unlock: String,
+    /// Offset +0.5 s: every line of the current track shows 0.5 s sooner.
+    pub lyrics_earlier: String,
+    /// Offset −0.5 s: every line shows 0.5 s later.
+    pub lyrics_later: String,
 }
 
 impl Default for Config {
@@ -53,7 +57,12 @@ impl Default for Config {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { show_hide: "Ctrl+Alt+H".into(), lock_unlock: "Ctrl+Alt+L".into() }
+        Self {
+            show_hide: "Ctrl+Alt+H".into(),
+            lock_unlock: "Ctrl+Alt+L".into(),
+            lyrics_earlier: "Ctrl+Alt+Z".into(),
+            lyrics_later: "Ctrl+Alt+X".into(),
+        }
     }
 }
 
@@ -75,8 +84,9 @@ impl Config {
             return Err("font must not be empty".into());
         }
         c.rgb()?;
-        parse_hotkey(&c.hotkeys.show_hide)?;
-        parse_hotkey(&c.hotkeys.lock_unlock)?;
+        for combo in [&c.hotkeys.show_hide, &c.hotkeys.lock_unlock, &c.hotkeys.lyrics_earlier, &c.hotkeys.lyrics_later] {
+            parse_hotkey(combo)?;
+        }
         Ok(c)
     }
 
@@ -144,6 +154,7 @@ mod tests {
         assert_eq!(c.font_size, 28.0);
         assert_eq!(c.hotkeys.show_hide, "Win+F9");
         assert_eq!(c.hotkeys.lock_unlock, "Ctrl+Alt+L");
+        assert_eq!(c.hotkeys.lyrics_earlier, "Ctrl+Alt+Z");
     }
 
     #[test]
@@ -158,6 +169,7 @@ mod tests {
             "font = \"\"",
             "[hotkeys]\nshow_hide = \"Ctrl+Alt+Nope\"",
             "[hotkeys]\nlock_unlock = \"L\"",
+            "[hotkeys]\nlyrics_later = \"Ctrl+Alt+?\"",
             "fnot_size = 30", // typo
             "position = { x = 1 }",
             "this is not toml",

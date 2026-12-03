@@ -4,7 +4,7 @@
 
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
-use floatlyric::core::{self, Core, Effect, Event, LyricSource, MediaSource};
+use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
 use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, smtc::Smtc, startup};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -96,11 +96,13 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
+        let mut events = Vec::new();
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -151,14 +153,19 @@ to
             shown = None;
         }
 
-        let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
+        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
-            for Effect::FetchLyrics(track) in core.handle(event) {
-                let (tx, store, source) = (tx.clone(), store.clone(), source.clone());
-                std::thread::spawn(move || {
-                    let found = core::lookup(&track, &*store, &*source);
-                    let _ = tx.send(Event::LyricsResolved(track, found));
-                });
+            for effect in core.handle(event) {
+                match effect {
+                    Effect::FetchLyrics(track) => {
+                        let (tx, store, source) = (tx.clone(), store.clone(), source.clone());
+                        std::thread::spawn(move || {
+                            let found = core::lookup(&track, &*store, &*source);
+                            let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::SaveLyrics(track, l) => store.save(&track, &l), // one small file write
+                }
             }
         }
         let now = core.display(now_ms());
