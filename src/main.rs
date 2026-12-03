@@ -18,7 +18,7 @@ fn main() -> windows::core::Result<()> {
 fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'static>) {
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
-    let mut shown = Some(String::from("\0")); // never a real display, so the first one prints
+    let mut shown: Option<Option<String>> = None; // None until the first display is printed
     loop {
         let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
         for event in events {
@@ -31,9 +31,9 @@ fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'st
             }
         }
         let now = core.display(now_ms());
-        if now != shown {
+        if shown.as_ref() != Some(&now) {
             println!("{}", now.as_deref().unwrap_or("(hidden)"));
-            shown = now;
+            shown = Some(now);
         }
         std::thread::sleep(Duration::from_millis(100));
     }

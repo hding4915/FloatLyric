@@ -21,6 +21,13 @@ pub struct NowPlaying {
     pub playing: bool,
 }
 
+impl NowPlaying {
+    /// Playback position at `now_ms`, interpolated from the last report while playing.
+    pub fn position_at(&self, now_ms: i64) -> i64 {
+        self.position_ms + if self.playing { now_ms - self.updated_at_ms } else { 0 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// `None`: no Spotify session.
@@ -78,7 +85,7 @@ impl Core {
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<String> {
         let n = self.now_playing.as_ref()?;
-        let position = n.position_ms + if n.playing { now_ms - n.updated_at_ms } else { 0 };
+        let position = n.position_at(now_ms);
         let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
         Some(match line {
             Some(l) => l.text.clone(),

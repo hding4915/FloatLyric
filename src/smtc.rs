@@ -1,6 +1,7 @@
 //! MediaSource adapter: Windows SMTC, filtered to Spotify's session (ADR 0002).
 
 use crate::core::{MediaSource, NowPlaying, Track};
+use std::cell::RefCell;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
@@ -8,11 +9,13 @@ use windows::Media::Control::{
 
 pub struct Smtc {
     manager: Manager,
+    /// Last good read, returned when a read fails, so a transient error doesn't look like Spotify closing.
+    last: RefCell<Option<NowPlaying>>,
 }
 
 impl Smtc {
     pub fn new() -> windows::core::Result<Self> {
-        Ok(Self { manager: Manager::RequestAsync()?.join()? })
+        Ok(Self { manager: Manager::RequestAsync()?.join()?, last: RefCell::default() })
     }
 
     fn read(&self) -> windows::core::Result<Option<NowPlaying>> {
@@ -44,6 +47,15 @@ impl Smtc {
 
 impl MediaSource for Smtc {
     fn now_playing(&self) -> Option<NowPlaying> {
-        self.read().inspect_err(|e| eprintln!("SMTC read failed: {e}")).ok().flatten()
+        match self.read() {
+            Ok(np) => {
+                self.last.replace(np.clone());
+                np
+            }
+            Err(e) => {
+                eprintln!("SMTC read failed: {e}");
+                self.last.borrow().clone()
+            }
+        }
     }
 }
