@@ -1,7 +1,11 @@
 //! The Lyric Bar: a one-line, always-on-top, layered Win32 window. Text is drawn with
 //! Direct2D + DirectWrite into a per-pixel-alpha bitmap (ADR 0001); DirectWrite's system
 //! font fallback covers CJK, so no fonts are bundled. Manual QA only (spec #1, Testing Decisions).
+//!
+//! Locked: clicks pass through. Unlocked: drag to move, mouse wheel to resize.
 
+use crate::config::{self, Config, Hotkeys, Position};
+use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -21,11 +25,13 @@ use windows::Win32::Graphics::Gdi::{
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HTCAPTION, SetWindowLongPtrW,
+    WM_EXITSIZEMOVE, WM_HOTKEY, WM_MOUSEWHEEL, WM_NCHITTEST, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
     SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -33,7 +39,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Result, w};
 use windows_numerics::Vector2;
 
-const FONT_SIZE: f32 = 28.0; // DIPs
 const PAD_X: f32 = 16.0;
 const PAD_Y: f32 = 6.0;
 const CORNER: f32 = 8.0;
@@ -44,16 +49,41 @@ pub struct LyricBar {
     dwrite: IDWriteFactory,
     format: IDWriteTextFormat,
     target: ID2D1DCRenderTarget,
+    rgb: [f32; 3],
+    background_opacity: f32,
+    position: Option<Position>,
+    locked: bool,
+}
+
+/// What the user did to the Lyric Bar, collected by `pump_messages`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    ShowHideHotkey,
+    LockUnlockHotkey,
+    /// Dropped after a drag; the bar's new top centre.
+    Moved(Position),
+    /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
+    Wheel(i32),
+}
+
+const HOTKEY_SHOW_HIDE: i32 = 1;
+const HOTKEY_LOCK_UNLOCK: i32 = 2;
+
+thread_local! {
+    static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
+    /// Wheel delta not yet worth a notch (precision touchpads send small steps).
+    static WHEEL: Cell<i32> = const { Cell::new(0) };
 }
 
 impl LyricBar {
-    pub fn new() -> Result<Self> {
+    /// Starts Locked, styled by `config` (fields `Config::parse` validated).
+    pub fn new(config: &Config) -> Result<Self> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let instance = GetModuleHandleW(None)?;
             let class = w!("FloatLyricBar");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, ..Default::default() });
-            // WS_EX_TRANSPARENT: starts Locked (clicks pass through); Unlocked/drag is #6.
+            // WS_EX_TRANSPARENT: starts Locked (clicks pass through).
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class,
@@ -70,19 +100,7 @@ impl LyricBar {
             )?;
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            // Segoe UI has no CJK glyphs; DirectWrite's system fallback picks a CJK font per run.
-            let format = dwrite.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                FONT_SIZE,
-                w!(""),
-            )?;
-            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format)?;
-            format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
+            let format = text_format(&dwrite, config)?;
 
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dpi = GetDpiForWindow(hwnd) as f32;
@@ -96,7 +114,55 @@ impl LyricBar {
             })?;
             // ClearType needs an opaque background; ours is translucent.
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            Ok(Self { hwnd, dwrite, format, target })
+            Ok(Self {
+                hwnd,
+                format,
+                dwrite,
+                target,
+                rgb: config.rgb().unwrap_or([1.0; 3]),
+                background_opacity: config.background_opacity,
+                position: config.position,
+                locked: true,
+            })
+        }
+    }
+
+    /// Takes font, colour, opacity and position from `config`; the next `show` draws with them.
+    pub fn apply(&mut self, config: &Config) -> Result<()> {
+        self.format = text_format(&self.dwrite, config)?;
+        self.rgb = config.rgb().unwrap_or([1.0; 3]);
+        self.background_opacity = config.background_opacity;
+        self.position = config.position;
+        Ok(())
+    }
+
+    /// (Re)binds the global hotkeys. A combination another app already holds is reported and skipped.
+    pub fn register_hotkeys(&self, hotkeys: &Hotkeys) {
+        for (id, combo) in [(HOTKEY_SHOW_HIDE, &hotkeys.show_hide), (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock)] {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.hwnd), id);
+                let registered = config::parse_hotkey(combo).map_err(|e| e.to_string()).and_then(|(mods, vk)| {
+                    RegisterHotKey(Some(self.hwnd), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).map_err(|e| e.to_string())
+                });
+                if let Err(e) = registered {
+                    eprintln!("Hotkey {combo} not registered: {e}");
+                }
+            }
+        }
+    }
+
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Locked: clicks pass through. Unlocked: the bar takes the mouse (drag, wheel) and gets an outline.
+    /// The next `show` redraws the outline.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let t = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if locked { style | t } else { style & !t });
         }
     }
 
@@ -152,18 +218,27 @@ impl LyricBar {
 
             let result = (|| {
                 self.target.BindDC(dc, &RECT { left: 0, top: 0, right: size.cx, bottom: size.cy })?;
-                let bg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.55 }, None)?;
-                let fg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
+                let bg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: self.background_opacity }, None)?;
+                let [r, g, b] = self.rgb;
+                let fg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
                 self.target.BeginDraw();
                 self.target.Clear(Some(&D2D1_COLOR_F::default()));
                 let rect = D2D_RECT_F { left: 0.0, top: 0.0, right: w_dip, bottom: h_dip };
-                self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: CORNER, radiusY: CORNER }, &bg);
+                let rounded = D2D1_ROUNDED_RECT { rect, radiusX: CORNER, radiusY: CORNER };
+                self.target.FillRoundedRectangle(&rounded, &bg);
+                if !self.locked {
+                    let edge = D2D_RECT_F { left: 1.0, top: 1.0, right: w_dip - 1.0, bottom: h_dip - 1.0 };
+                    self.target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, ..rounded }, &fg, 2.0, None);
+                }
                 self.target.DrawTextLayout(Vector2 { x: PAD_X, y: PAD_Y }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 self.target.EndDraw(None, None)?;
 
-                let pos = POINT {
-                    x: (work.left + work.right - size.cx) / 2,
-                    y: work.bottom - size.cy - (BOTTOM_GAP * scale) as i32,
+                let pos = match self.position {
+                    Some(p) => POINT { x: p.x - size.cx / 2, y: p.y },
+                    None => POINT {
+                        x: (work.left + work.right - size.cx) / 2,
+                        y: work.bottom - size.cy - (BOTTOM_GAP * scale) as i32,
+                    },
                 };
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
                 UpdateLayeredWindow(self.hwnd, None, Some(&pos), Some(&size), Some(dc), Some(&POINT::default()), Default::default(), Some(&blend), ULW_ALPHA)
@@ -179,16 +254,66 @@ impl LyricBar {
     }
 }
 
-/// Handles pending window messages without blocking; the main loop calls it every tick.
-pub fn pump_messages() {
+fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
     unsafe {
-        let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            DispatchMessageW(&msg);
-        }
+        let font: Vec<u16> = config.font.encode_utf16().chain([0]).collect();
+        // Latin fonts like Segoe UI have no CJK glyphs; DirectWrite's system fallback picks a CJK font per run.
+        let format = dwrite.CreateTextFormat(
+            windows::core::PCWSTR(font.as_ptr()),
+            None,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            config.font_size,
+            w!(""),
+        )?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format)?;
+        format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
+        Ok(format)
     }
 }
 
+/// Handles pending window messages without blocking and returns what the user did;
+/// the main loop calls it every tick.
+pub fn pump_messages() -> Vec<Input> {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg); // WM_HOTKEY is posted to the bar, so it reaches wndproc too
+        }
+    }
+    INPUTS.take()
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    let push = |i| INPUTS.with_borrow_mut(|v| v.push(i));
+    match msg {
+        // Only reached while Unlocked (Locked is WS_EX_TRANSPARENT): the whole bar is a drag handle.
+        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        WM_EXITSIZEMOVE => {
+            let mut r = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() {
+                push(Input::Moved(Position { x: (r.left + r.right) / 2, y: r.top }));
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = WHEEL.get() + (wparam.0 >> 16) as i16 as i32;
+            WHEEL.set(delta % 120);
+            if delta / 120 != 0 {
+                push(Input::Wheel(delta / 120));
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            match wparam.0 as i32 {
+                HOTKEY_SHOW_HIDE => push(Input::ShowHideHotkey),
+                HOTKEY_LOCK_UNLOCK => push(Input::LockUnlockHotkey),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
