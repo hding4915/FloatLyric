@@ -32,6 +32,12 @@ pub struct Position {
 pub struct Hotkeys {
     pub show_hide: String,
     pub lock_unlock: String,
+    /// Enter or leave Tap Sync.
+    pub tap_sync: String,
+    /// In Tap Sync: the marked line starts now.
+    pub tap_next: String,
+    /// In Tap Sync: take the last tap back.
+    pub tap_undo: String,
 }
 
 impl Default for Config {
@@ -50,7 +56,13 @@ impl Default for Config {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { show_hide: "Ctrl+Alt+H".into(), lock_unlock: "Ctrl+Alt+L".into() }
+        Self {
+            show_hide: "Ctrl+Alt+H".into(),
+            lock_unlock: "Ctrl+Alt+L".into(),
+            tap_sync: "Ctrl+Alt+T".into(),
+            tap_next: "Ctrl+Alt+J".into(),
+            tap_undo: "Ctrl+Alt+U".into(),
+        }
     }
 }
 
@@ -74,6 +86,9 @@ impl Config {
         c.rgb()?;
         parse_hotkey(&c.hotkeys.show_hide)?;
         parse_hotkey(&c.hotkeys.lock_unlock)?;
+        parse_hotkey(&c.hotkeys.tap_sync)?;
+        parse_hotkey(&c.hotkeys.tap_next)?;
+        parse_hotkey(&c.hotkeys.tap_undo)?;
         Ok(c)
     }
 
@@ -155,6 +170,7 @@ mod tests {
             "font = \"\"",
             "[hotkeys]\nshow_hide = \"Ctrl+Alt+Nope\"",
             "[hotkeys]\nlock_unlock = \"L\"",
+            "[hotkeys]\ntap_next = \"Ctrl+Alt+Space\"",
             "fnot_size = 30", // typo
             "position = { x = 1 }",
             "this is not toml",

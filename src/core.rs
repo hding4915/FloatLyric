@@ -38,11 +38,19 @@ pub enum Event {
     HideWhenPaused(bool),
     /// The show/hide hotkey.
     ToggleShown,
+    /// Enter or leave Tap Sync (hotkey or Menu). Leaving before the last line saves nothing.
+    TapSync,
+    /// The "next line" hotkey, pressed at Clock time `now_ms`: the marked line starts here.
+    TapNext(i64),
+    /// The "undo" hotkey: removes the last tap.
+    TapUndo,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     FetchLyrics(Track),
+    /// Store these as the track's Local Lyrics (a finished Tap Sync).
+    SaveLyrics(Track, Lyrics),
 }
 
 /// Port: where Now Playing comes from (SMTC, filtered to Spotify).
@@ -135,6 +143,8 @@ pub struct Core {
     hide_when_paused: bool,
     /// Hidden by the user with the show/hide hotkey.
     user_hidden: bool,
+    /// In Tap Sync: the start times tapped so far, one per line from the first.
+    taps: Option<Vec<i64>>,
 }
 
 impl Core {
@@ -145,6 +155,7 @@ impl Core {
                 self.now_playing = np;
                 if changed {
                     self.lyrics = None;
+                    self.taps = None;
                 }
                 match &self.now_playing {
                     Some(n) if changed => vec![Effect::FetchLyrics(n.track.clone())],
@@ -168,12 +179,39 @@ impl Core {
                 self.user_hidden = !self.user_hidden;
                 vec![]
             }
+            Event::TapSync => {
+                self.taps = match self.taps {
+                    None if self.lyrics.as_ref().is_some_and(|l| !l.is_empty()) => Some(vec![]),
+                    _ => None,
+                };
+                vec![]
+            }
+            Event::TapNext(now_ms) => {
+                let (Some(taps), Some(n), Some(lines)) = (&mut self.taps, &self.now_playing, &mut self.lyrics) else { return vec![] };
+                taps.push(n.position_at(now_ms));
+                if taps.len() < lines.len() {
+                    return vec![];
+                }
+                for (line, &time_ms) in lines.iter_mut().zip(taps.iter()) {
+                    line.time_ms = time_ms;
+                }
+                let track = n.track.clone();
+                self.taps = None;
+                vec![Effect::SaveLyrics(track, Lyrics::Synced(lines.clone()))]
+            }
+            Event::TapUndo => {
+                self.taps.as_mut().map(Vec::pop);
+                vec![]
+            }
         }
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<String> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
+        if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
+            return Some(format!("▶ {}", lines[taps.len()].text));
+        }
         let position = n.position_at(now_ms);
         let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
         Some(match line {
@@ -329,6 +367,74 @@ four
         core.handle(plain("Song", "  only line  "));
         assert_eq!(core.display(0).as_deref(), Some("only line"));
         assert_eq!(core.display(199_000).as_deref(), Some("only line"));
+    }
+
+    #[test]
+    fn tap_sync_shows_the_next_line_to_tap_with_a_marker() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "one\ntwo\nthree"));
+        core.handle(Event::TapSync);
+        assert_eq!(core.display(0).as_deref(), Some("▶ one"));
+        assert_eq!(core.display(150_000).as_deref(), Some("▶ one"), "waits for a tap, not the clock");
+    }
+
+    #[test]
+    fn next_line_moves_the_marker_on_and_undo_takes_the_last_tap_back() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "one\ntwo\nthree"));
+        core.handle(Event::TapSync);
+        assert_eq!(core.handle(Event::TapNext(1_000)), vec![]);
+        assert_eq!(core.display(1_000).as_deref(), Some("▶ two"));
+        core.handle(Event::TapUndo);
+        assert_eq!(core.display(1_000).as_deref(), Some("▶ one"));
+        core.handle(Event::TapUndo); // nothing left to undo
+        assert_eq!(core.display(1_000).as_deref(), Some("▶ one"));
+    }
+
+    #[test]
+    fn tapping_the_last_line_saves_synced_lyrics_and_shows_them() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 100_000));
+        core.handle(lyrics("Song")); // already timed: Tap Sync redoes it
+        core.handle(Event::TapSync);
+        assert_eq!(core.handle(Event::TapNext(102_000)), vec![]);
+        assert_eq!(core.handle(Event::TapNext(104_000)), vec![]);
+        let retimed = vec![
+            Line { time_ms: 2_000, text: "Song one".into() },
+            Line { time_ms: 4_000, text: "Song two".into() },
+            Line { time_ms: 6_000, text: "Song three".into() },
+        ];
+        assert_eq!(core.handle(Event::TapNext(106_000)), vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced(retimed))]);
+        assert_eq!(core.display(103_000).as_deref(), Some("Song one"), "back to normal, on the new timing");
+        assert_eq!(core.display(106_500).as_deref(), Some("Song three"));
+    }
+
+    #[test]
+    fn leaving_tap_sync_midway_saves_nothing_and_keeps_the_old_timing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        core.handle(Event::TapSync);
+        core.handle(Event::TapNext(3_000));
+        assert_eq!(core.handle(Event::TapSync), vec![]);
+        assert_eq!(core.display(5_500).as_deref(), Some("Song two"));
+        assert_eq!(core.handle(Event::TapNext(6_000)), vec![], "taps outside Tap Sync do nothing");
+
+        core.handle(Event::TapSync);
+        core.handle(Event::TapNext(7_000));
+        core.handle(playing("Other", 0, 8_000)); // a track change leaves Tap Sync too
+        core.handle(lyrics("Other"));
+        assert_eq!(core.display(9_500).as_deref(), Some("Other one"));
+    }
+
+    #[test]
+    fn tap_sync_needs_lyrics() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::TapSync); // still looking up
+        assert_eq!(core.display(0).as_deref(), Some("Song – Artist"));
     }
 
     #[test]

@@ -88,11 +88,15 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
+        let mut events = vec![];
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::TapSyncHotkey => events.push(Event::TapSync),
+                Input::TapNextHotkey => events.push(Event::TapNext(now_ms())),
+                Input::TapUndoHotkey => events.push(Event::TapUndo),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -127,14 +131,19 @@ where
             shown = None;
         }
 
-        let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
+        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
-            for Effect::FetchLyrics(track) in core.handle(event) {
-                let (tx, lyrics) = (tx.clone(), lyrics.clone());
-                std::thread::spawn(move || {
-                    let found = core::lookup(&track, &lyrics.0, &lyrics.1);
-                    let _ = tx.send(Event::LyricsResolved(track, found));
-                });
+            for effect in core.handle(event) {
+                match effect {
+                    Effect::FetchLyrics(track) => {
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
+                        std::thread::spawn(move || {
+                            let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                            let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::SaveLyrics(track, synced) => lyrics.0.save(&track, &synced),
+                }
             }
         }
         let now = core.display(now_ms());

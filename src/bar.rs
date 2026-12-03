@@ -72,6 +72,10 @@ pub struct LyricBar {
 pub enum Input {
     ShowHideHotkey,
     LockUnlockHotkey,
+    /// Enter or leave Tap Sync (also the Menu item).
+    TapSyncHotkey,
+    TapNextHotkey,
+    TapUndoHotkey,
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
@@ -86,6 +90,9 @@ pub enum Input {
 
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
+const HOTKEY_TAP_SYNC: i32 = 3;
+const HOTKEY_TAP_NEXT: i32 = 4;
+const HOTKEY_TAP_UNDO: i32 = 5;
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 const GEAR_GAP: i32 = 4; // px between the bar and the gear
@@ -194,7 +201,13 @@ impl LyricBar {
 
     /// (Re)binds the global hotkeys. A combination another app already holds is reported and skipped.
     pub fn register_hotkeys(&self, hotkeys: &Hotkeys) {
-        for (id, combo) in [(HOTKEY_SHOW_HIDE, &hotkeys.show_hide), (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock)] {
+        for (id, combo) in [
+            (HOTKEY_SHOW_HIDE, &hotkeys.show_hide),
+            (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock),
+            (HOTKEY_TAP_SYNC, &hotkeys.tap_sync),
+            (HOTKEY_TAP_NEXT, &hotkeys.tap_next),
+            (HOTKEY_TAP_UNDO, &hotkeys.tap_undo),
+        ] {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
                 let registered = config::parse_hotkey(combo).map_err(|e| e.to_string()).and_then(|(mods, vk)| {
@@ -247,11 +260,13 @@ impl LyricBar {
         const OPEN_CONFIG: usize = 3;
         const START_WITH_WINDOWS: usize = 4;
         const QUIT: usize = 5;
+        const TAP_SYNC: usize = 6;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let _ = AppendMenuW(menu, MF_STRING, SHOW_HIDE, w!("Show / hide"));
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
+            let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
@@ -267,6 +282,7 @@ impl LyricBar {
             let input = match chosen {
                 SHOW_HIDE => Input::ShowHideHotkey,
                 LOCKED => Input::LockUnlockHotkey,
+                TAP_SYNC => Input::TapSyncHotkey,
                 OPEN_CONFIG => Input::OpenConfig,
                 START_WITH_WINDOWS => Input::StartWithWindows,
                 QUIT => Input::Quit,
@@ -450,6 +466,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match wparam.0 as i32 {
                 HOTKEY_SHOW_HIDE => push(Input::ShowHideHotkey),
                 HOTKEY_LOCK_UNLOCK => push(Input::LockUnlockHotkey),
+                HOTKEY_TAP_SYNC => push(Input::TapSyncHotkey),
+                HOTKEY_TAP_NEXT => push(Input::TapNextHotkey),
+                HOTKEY_TAP_UNDO => push(Input::TapUndoHotkey),
                 _ => {}
             }
             LRESULT(0)
