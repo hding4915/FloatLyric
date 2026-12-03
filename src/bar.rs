@@ -12,7 +12,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
-use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
+use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu, GetClientRect,
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
 };
@@ -92,6 +92,7 @@ pub enum Input {
     OpenConfig,
     ChangeLyricsFolder,
     StartWithWindows,
+    GenerateLyrics,
     Quit,
 }
 
@@ -265,14 +266,16 @@ impl LyricBar {
     }
 
     /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
-    pub fn open_menu(&self) {
+    /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
+    pub fn open_menu(&self, generate_lyrics: Option<bool>) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
         const START_WITH_WINDOWS: usize = 4;
         const QUIT: usize = 5;
         const LYRICS_FOLDER: usize = 6;
-        const TAP_SYNC: usize = 7;
+        const GENERATE_LYRICS: usize = 7;
+        const TAP_SYNC: usize = 8;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -283,6 +286,10 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
             let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
+            if let Some(enabled) = generate_lyrics {
+                let grey = if enabled { MF_ENABLED } else { MF_GRAYED };
+                let _ = AppendMenuW(menu, MF_STRING | grey, GENERATE_LYRICS, w!("Generate lyrics for this track"));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
             let mut at = POINT::default();
@@ -299,6 +306,7 @@ impl LyricBar {
                 OPEN_CONFIG => Input::OpenConfig,
                 LYRICS_FOLDER => Input::ChangeLyricsFolder,
                 START_WITH_WINDOWS => Input::StartWithWindows,
+                GENERATE_LYRICS => Input::GenerateLyrics,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };
@@ -450,6 +458,13 @@ pub fn tell(text: &str) {
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("FloatLyric"), style | MB_TOPMOST) }
+}
+
+/// Tells the user something failed: stderr, plus a message box (release builds have no console).
+/// Blocks until dismissed, so call it off the main loop.
+pub fn report_error(text: &str) {
+    eprintln!("{text}");
+    message(text, MB_OK | MB_ICONWARNING);
 }
 
 fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {

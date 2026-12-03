@@ -2,6 +2,7 @@
 //! reading, watching and writing the file is the shell's job.
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -15,6 +16,8 @@ pub struct Config {
     pub color: String,
     /// 0.0 (none) to 1.0 (opaque).
     pub background_opacity: f32,
+    /// The Lyric Extractor program. Unset: no "generate lyrics for this track" in the Menu.
+    pub lyric_extractor: Option<PathBuf>,
     /// Where the Lyric Bar was dragged to: its top centre, in screen pixels. Unset: above the taskbar.
     pub position: Option<Position>,
     /// Where Local Lyrics live. Unset: `%APPDATA%\FloatLyric\lyrics`. Changed from the Menu.
@@ -54,6 +57,7 @@ impl Default for Config {
             font_size: 28.0,
             color: "#FFFFFF".into(),
             background_opacity: 0.55,
+            lyric_extractor: None,
             position: None,
             lyrics_folder: None,
             hotkeys: Hotkeys::default(),
@@ -198,7 +202,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let c = Config { font_size: 34.0, position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
+        let c = Config { font_size: 34.0, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
     }
 
