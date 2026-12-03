@@ -42,6 +42,12 @@ pub struct Hotkeys {
     /// Offset −0.5 s: every line shows 0.5 s later.
     pub lyrics_later: String,
     pub next_candidate: String,
+    /// Enter or leave Tap Sync.
+    pub tap_sync: String,
+    /// In Tap Sync: the marked line starts now.
+    pub tap_next: String,
+    /// In Tap Sync: take the last tap back.
+    pub tap_undo: String,
 }
 
 impl Default for Config {
@@ -68,6 +74,9 @@ impl Default for Hotkeys {
             lyrics_earlier: "Ctrl+Alt+Z".into(),
             lyrics_later: "Ctrl+Alt+X".into(),
             next_candidate: "Ctrl+Alt+N".into(),
+            tap_sync: "Ctrl+Alt+T".into(),
+            tap_next: "Ctrl+Alt+J".into(),
+            tap_undo: "Ctrl+Alt+U".into(),
         }
     }
 }
@@ -90,7 +99,16 @@ impl Config {
             return Err("font must not be empty".into());
         }
         c.rgb()?;
-        for combo in [&c.hotkeys.show_hide, &c.hotkeys.lock_unlock, &c.hotkeys.lyrics_earlier, &c.hotkeys.lyrics_later, &c.hotkeys.next_candidate] {
+        for combo in [
+            &c.hotkeys.show_hide,
+            &c.hotkeys.lock_unlock,
+            &c.hotkeys.lyrics_earlier,
+            &c.hotkeys.lyrics_later,
+            &c.hotkeys.next_candidate,
+            &c.hotkeys.tap_sync,
+            &c.hotkeys.tap_next,
+            &c.hotkeys.tap_undo,
+        ] {
             parse_hotkey(combo)?;
         }
         Ok(c)
@@ -176,6 +194,7 @@ mod tests {
             "[hotkeys]\nshow_hide = \"Ctrl+Alt+Nope\"",
             "[hotkeys]\nlock_unlock = \"L\"",
             "[hotkeys]\nlyrics_later = \"Ctrl+Alt+?\"",
+            "[hotkeys]\ntap_next = \"Ctrl+Alt+Space\"",
             "fnot_size = 30", // typo
             "position = { x = 1 }",
             "this is not toml",

@@ -130,6 +130,9 @@ where
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::TapSyncHotkey => events.push(Event::TapSync),
+                Input::TapNextHotkey => events.push(Event::TapNext(now_ms())),
+                Input::TapUndoHotkey => events.push(Event::TapUndo),
                 Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::NextCandidateHotkey => events.push(Event::NextCandidate),
                 Input::LockUnlockHotkey => {
