@@ -17,6 +17,8 @@ pub struct Config {
     pub background_opacity: f32,
     /// Where the Lyric Bar was dragged to: its top centre, in screen pixels. Unset: above the taskbar.
     pub position: Option<Position>,
+    /// Where Local Lyrics live. Unset: `%APPDATA%\FloatLyric\lyrics`. Changed from the Menu.
+    pub lyrics_folder: Option<std::path::PathBuf>,
     pub hotkeys: Hotkeys,
 }
 
@@ -53,6 +55,7 @@ impl Default for Config {
             color: "#FFFFFF".into(),
             background_opacity: 0.55,
             position: None,
+            lyrics_folder: None,
             hotkeys: Hotkeys::default(),
         }
     }
@@ -195,7 +198,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let c = Config { font_size: 34.0, position: Some(Position { x: 960, y: -20 }), ..Config::default() };
+        let c = Config { font_size: 34.0, position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
     }
 
