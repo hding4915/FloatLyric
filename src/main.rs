@@ -16,10 +16,9 @@ fn now_ms() -> i64 {
 }
 
 fn main() -> windows::core::Result<()> {
-    let folder = LyricsFolder::default_location().expect("APPDATA is not set");
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    run(Smtc::new()?, Arc::new((folder, Lrclib)), lyric_bar, config);
+    run(Smtc::new()?, Lrclib, lyric_bar, config);
     Ok(())
 }
 
@@ -104,10 +103,20 @@ fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder) 
     }
 }
 
-fn run<L>(media: impl MediaSource, lyrics: Arc<(LyricsFolder, L)>, mut lyric_bar: LyricBar, mut config: ConfigFile)
+/// The configured Lyrics Folder, or the default one.
+fn lyrics_folder(config: &Config) -> LyricsFolder {
+    match &config.lyrics_folder {
+        Some(path) => LyricsFolder(path.clone()),
+        None => LyricsFolder::default_location().expect("APPDATA is not set"),
+    }
+}
+
+fn run<L>(media: impl MediaSource, source: L, mut lyric_bar: LyricBar, mut config: ConfigFile)
 where
     L: LyricSource + Send + Sync + 'static,
 {
+    let source = Arc::new(source);
+    let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
     core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
@@ -138,6 +147,21 @@ where
                 }
                 Input::OpenMenu => lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics())),
                 Input::OpenConfig => bar::open_file(&config.path),
+                Input::ChangeLyricsFolder => {
+                    if let Some(new) = bar::pick_folder(&store.0).filter(|new| *new != store.0) {
+                        if store.has_lyrics() && bar::ask(&format!("Move your lyrics from
+{}
+to
+{}?", store.0.display(), new.display())) {
+                            let m = store.move_to(&new);
+                            let skipped = if m.skipped > 0 { " (same-named files stay in the old folder)" } else { "" };
+                            bar::tell(&format!("Moved {}, skipped {}{skipped}.", m.moved, m.skipped));
+                        }
+                        config.config.lyrics_folder = Some(new);
+                        config.save();
+                        restyle = true;
+                    }
+                }
                 Input::StartWithWindows => {
                     if let Err(e) = startup::set(!startup::enabled()) {
                         eprintln!("Start with Windows not changed: {e}");
@@ -150,6 +174,7 @@ where
         lyric_bar.track_hover(now_ms());
         if restyle {
             core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
+            store = Arc::new(lyrics_folder(&config.config));
             lyric_bar.register_hotkeys(&config.config.hotkeys);
             if let Err(e) = lyric_bar.apply(&config.config) {
                 eprintln!("Lyric Bar style not applied: {e}");
@@ -162,17 +187,17 @@ where
             for effect in core.handle(event) {
                 match effect {
                     Effect::FetchLyrics(track) => {
-                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
+                        let (tx, store, source) = (tx.clone(), store.clone(), source.clone());
                         std::thread::spawn(move || {
-                            let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                            let found = core::lookup(&track, &*store, &*source);
                             let _ = tx.send(Event::LyricsResolved(track, found));
                         });
                     }
-                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l), // one small file write
+                    Effect::SaveLyrics(track, l) => store.save(&track, &l), // one small file write
                     Effect::RunExtractor(track, text) => {
                         let Some(exe) = config.config.lyric_extractor.clone() else { continue };
-                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
-                        std::thread::spawn(move || match extract(&exe, &track, &text, &lyrics.0) {
+                        let (tx, store) = (tx.clone(), store.clone());
+                        std::thread::spawn(move || match extract(&exe, &track, &text, &store) {
                             Ok(found) => {
                                 let _ = tx.send(Event::LyricsResolved(track, Some(found)));
                             }
