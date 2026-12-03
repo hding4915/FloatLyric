@@ -1,4 +1,5 @@
-//! LRC: `[mm:ss.xx]text` lines to and from Synced Lyrics; Plain Lyrics are kept as untimed text.
+//! LRC: `[mm:ss.xx]text` lines plus the `[offset:]` tag to and from Synced Lyrics; Plain Lyrics
+//! are kept as untimed text.
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -9,7 +10,8 @@ pub struct Line {
 /// What a lookup finds: Synced Lyrics, or Plain Lyrics kept for later (Estimated Timing, Tap Sync).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lyrics {
-    Synced(Vec<Line>),
+    /// `offset_ms`: the Offset, as in LRC's `[offset:]`: positive shows every line that much sooner.
+    Synced { lines: Vec<Line>, offset_ms: i64 },
     Plain(String),
 }
 
@@ -18,7 +20,7 @@ impl Lyrics {
     pub fn from_lrc(text: &str) -> Option<Lyrics> {
         let lines = parse(text);
         if !lines.is_empty() {
-            Some(Lyrics::Synced(lines))
+            Some(Lyrics::Synced { lines, offset_ms: parse_offset(text) })
         } else {
             (!text.trim().is_empty()).then(|| Lyrics::Plain(text.into()))
         }
@@ -26,11 +28,20 @@ impl Lyrics {
 
     pub fn to_lrc(&self) -> String {
         match self {
-            Lyrics::Synced(lines) => lines.iter().map(|l| format!("[{}]{}
-", format_time(l.time_ms), l.text)).collect(),
+            Lyrics::Synced { lines, offset_ms } => {
+                let offset = if *offset_ms == 0 { String::new() } else { format!("[offset:{offset_ms:+}]\n") };
+                offset + &lines.iter().map(|l| format!("[{}]{}\n", format_time(l.time_ms), l.text)).collect::<String>()
+            }
             Lyrics::Plain(text) => text.clone(),
         }
     }
+}
+
+/// The `[offset:±ms]` tag's value; 0 when absent or unreadable.
+fn parse_offset(text: &str) -> i64 {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("[offset:")?.strip_suffix(']')?.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Milliseconds to `mm:ss.xx` (centiseconds, rounded).
@@ -94,11 +105,11 @@ mod write_tests {
 
     #[test]
     fn synced_lyrics_round_trip_through_lrc_text() {
-        let synced = Lyrics::Synced(vec![
+        let synced = Lyrics::Synced { lines: vec![
             Line { time_ms: 1_230, text: "Hello".into() },
             Line { time_ms: 62_500, text: "世界".into() },
             Line { time_ms: 600_000, text: "".into() },
-        ]);
+        ], offset_ms: 0 };
         assert_eq!(synced.to_lrc(), "[00:01.23]Hello\n[01:02.50]世界\n[10:00.00]\n");
         assert_eq!(Lyrics::from_lrc(&synced.to_lrc()), Some(synced));
     }
@@ -108,5 +119,20 @@ mod write_tests {
         let plain = Lyrics::Plain("first line\n[Chorus]\nsecond line".into());
         assert_eq!(Lyrics::from_lrc(&plain.to_lrc()), Some(plain));
         assert_eq!(Lyrics::from_lrc(" \n"), None);
+    }
+
+    #[test]
+    fn offset_tag_round_trips_and_is_left_out_when_zero() {
+        let hello = || vec![Line { time_ms: 1_000, text: "Hello".into() }];
+        let lyrics = Lyrics::from_lrc("[ar:Someone]\n[offset:+500]\n[00:01.00]Hello\n").unwrap();
+        assert_eq!(lyrics, Lyrics::Synced { lines: hello(), offset_ms: 500 });
+        assert_eq!(lyrics.to_lrc(), "[offset:+500]\n[00:01.00]Hello\n");
+
+        let late = Lyrics::Synced { lines: hello(), offset_ms: -1_500 };
+        assert_eq!(Lyrics::from_lrc(&late.to_lrc()), Some(late));
+
+        let none = Lyrics::from_lrc("[00:01.00]Hello").unwrap();
+        assert_eq!(none, Lyrics::Synced { lines: hello(), offset_ms: 0 });
+        assert_eq!(none.to_lrc(), "[00:01.00]Hello\n");
     }
 }

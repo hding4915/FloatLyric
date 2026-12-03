@@ -99,7 +99,7 @@ fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder) 
         return Err(format!("{} ({})", String::from_utf8_lossy(&run.stderr).trim(), run.status));
     }
     match folder.load(track) {
-        Some(l @ floatlyric::lrc::Lyrics::Synced(_)) => Ok(l),
+        Some(l @ floatlyric::lrc::Lyrics::Synced { .. }) => Ok(l),
         _ => Err(format!("{} has no Synced Lyrics", out.display())),
     }
 }
@@ -115,12 +115,13 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
-        let mut events = vec![];
+        let mut events = Vec::new();
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -159,22 +160,26 @@ where
         events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
             for effect in core.handle(event) {
-                let (tx, lyrics) = (tx.clone(), lyrics.clone());
                 match effect {
-                    Effect::FetchLyrics(track) => std::thread::spawn(move || {
-                        let found = core::lookup(&track, &lyrics.0, &lyrics.1);
-                        let _ = tx.send(Event::LyricsResolved(track, found));
-                    }),
+                    Effect::FetchLyrics(track) => {
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
+                        std::thread::spawn(move || {
+                            let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                            let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l), // one small file write
                     Effect::RunExtractor(track, text) => {
                         let Some(exe) = config.config.lyric_extractor.clone() else { continue };
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
                         std::thread::spawn(move || match extract(&exe, &track, &text, &lyrics.0) {
                             Ok(found) => {
                                 let _ = tx.send(Event::LyricsResolved(track, Some(found)));
                             }
                             Err(e) => bar::report_error(&format!("Generating lyrics for {} failed: {e}", track.title)),
-                        })
+                        });
                     }
-                };
+                }
             }
         }
         let now = core.display(now_ms());
@@ -212,7 +217,7 @@ mod tests {
         // %9 is the path after -o; %7 the Plain Lyrics file, which must hold the text.
         let (exe, folder) = stub("ok", "@echo off\r\nfindstr /c:\"la la\" %7 >nul || exit /b 3\r\n> %9 echo [00:01.00]la la\r\n");
         let found = extract(&exe, &track(), "la la", &folder);
-        assert_eq!(found, Ok(Lyrics::Synced(vec![Line { time_ms: 1_000, text: "la la".into() }])));
+        assert_eq!(found, Ok(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "la la".into() }], offset_ms: 0 }));
     }
 
     #[test]
