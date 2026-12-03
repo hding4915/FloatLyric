@@ -88,12 +88,13 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
-        let mut events = vec![];
+        let mut events = Vec::new();
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::NextCandidateHotkey => events.push(Event::NextCandidate),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
@@ -129,25 +130,25 @@ where
             shown = None;
         }
 
-        events.extend(rx.try_iter());
-        events.push(Event::NowPlaying(media.now_playing()));
+        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
             for effect in core.handle(event) {
-                let (tx, lyrics) = (tx.clone(), lyrics.clone());
                 match effect {
                     Effect::FetchLyrics(track) => {
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
                         std::thread::spawn(move || {
                             let found = core::lookup(&track, &lyrics.0, &lyrics.1);
                             let _ = tx.send(Event::LyricsResolved(track, found));
                         });
                     }
                     Effect::FetchCandidates(track) => {
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
                         std::thread::spawn(move || {
                             let found = core::candidates(&track, &lyrics.1);
                             let _ = tx.send(Event::CandidatesResolved(track, found));
                         });
                     }
-                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l),
+                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l), // one small file write
                 }
             }
         }

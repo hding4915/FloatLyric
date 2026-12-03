@@ -38,6 +38,8 @@ pub enum Event {
     HideWhenPaused(bool),
     /// The show/hide hotkey.
     ToggleShown,
+    /// An Offset hotkey: change the current track's Offset by this many ms (positive: lines sooner).
+    ShiftOffset(i64),
     /// The next-candidate hotkey or Menu item: the current lyrics are the wrong song.
     NextCandidate,
     /// Every LRCLIB match for the track, from `candidates`.
@@ -49,7 +51,7 @@ pub enum Effect {
     FetchLyrics(Track),
     /// Run `candidates` and send `Event::CandidatesResolved`.
     FetchCandidates(Track),
-    /// Overwrite the track's Local Lyrics.
+    /// Write these Local Lyrics for the track (the LyricStore's `save`).
     SaveLyrics(Track, Lyrics),
 }
 
@@ -89,7 +91,7 @@ pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource)
     let mut plain = None;
     for lyrics in matches(track, source) {
         match lyrics {
-            Lyrics::Synced(_) => {
+            Lyrics::Synced { .. } => {
                 store.save(track, &lyrics);
                 return Some(lyrics);
             }
@@ -105,7 +107,7 @@ pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource)
 /// Every LRCLIB match `lookup` would accept, best first (Synced before Plain), without duplicates.
 /// Runs all the searches, so only call it when the user asks for the next candidate.
 pub fn candidates(track: &Track, source: &impl LyricSource) -> Vec<Lyrics> {
-    let (mut found, plain): (Vec<_>, Vec<_>) = matches(track, source).partition(|l| matches!(l, Lyrics::Synced(_)));
+    let (mut found, plain): (Vec<_>, Vec<_>) = matches(track, source).partition(|l| matches!(l, Lyrics::Synced { .. }));
     found.extend(plain);
     let mut unique = Vec::new();
     for l in found {
@@ -158,8 +160,10 @@ fn estimated_timing(text: &str, duration_ms: i64) -> Vec<Line> {
 #[derive(Default)]
 pub struct Core {
     now_playing: Option<NowPlaying>,
-    /// Lines of the current track (Plain Lyrics with Estimated Timing); `None` while looking up or when none were found.
+    /// Lines of the current track (Synced, or Plain Lyrics with Estimated Timing); `None` while looking up or when none were found.
     lyrics: Option<Vec<Line>>,
+    /// The Offset of the current track's Synced Lyrics; `None` unless they are Synced.
+    offset_ms: Option<i64>,
     /// The lyrics `lyrics` came from.
     current: Option<Lyrics>,
     /// Next-candidate cycle for the current track: `Some(empty)` while the search runs.
@@ -217,6 +221,14 @@ impl Core {
                 self.user_hidden = !self.user_hidden;
                 vec![]
             }
+            // Only Synced Lyrics: saving Estimated Timing as Synced Lyrics would make the guess permanent.
+            Event::ShiftOffset(delta_ms) => {
+                let (Some(n), Some(Lyrics::Synced { lines, offset_ms })) = (&self.now_playing, &self.current) else { return vec![] };
+                let shifted = Lyrics::Synced { lines: lines.clone(), offset_ms: offset_ms + delta_ms };
+                let track = n.track.clone();
+                self.set_lyrics(Some(shifted.clone()));
+                vec![Effect::SaveLyrics(track, shifted)]
+            }
         }
     }
 
@@ -226,10 +238,11 @@ impl Core {
 
     fn set_lyrics(&mut self, lyrics: Option<Lyrics>) {
         let duration_ms = self.now_playing.as_ref().map_or(0, |n| n.track.duration_ms);
-        self.lyrics = lyrics.clone().map(|l| match l {
-            Lyrics::Synced(lines) => lines,
-            Lyrics::Plain(text) => estimated_timing(&text, duration_ms),
-        });
+        (self.lyrics, self.offset_ms) = match lyrics.clone() {
+            Some(Lyrics::Synced { lines, offset_ms }) => (Some(lines), Some(offset_ms)),
+            Some(Lyrics::Plain(text)) => (Some(estimated_timing(&text, duration_ms)), None),
+            None => (None, None),
+        };
         self.current = lyrics;
     }
 
@@ -248,7 +261,7 @@ impl Core {
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<String> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
-        let position = n.position_at(now_ms);
+        let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
         let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
         Some(match line {
             Some(l) => l.text.clone(),
@@ -273,12 +286,53 @@ mod tests {
     fn lyrics(title: &str) -> Event {
         Event::LyricsResolved(
             track(title),
-            Some(Lyrics::Synced(vec![
+            Some(synced(title, 0)),
+        )
+    }
+
+    fn synced(title: &str, offset_ms: i64) -> Lyrics {
+        Lyrics::Synced {
+            lines: vec![
                 Line { time_ms: 1_000, text: format!("{title} one") },
                 Line { time_ms: 5_000, text: format!("{title} two") },
                 Line { time_ms: 9_000, text: format!("{title} three") },
-            ])),
-        )
+            ],
+            offset_ms,
+        }
+    }
+
+    #[test]
+    fn offset_hotkeys_shift_which_line_shows_and_save_the_offset_with_the_lyrics() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        assert_eq!(core.display(4_700).as_deref(), Some("Song one"));
+
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", 500))]);
+        assert_eq!(core.display(4_700).as_deref(), Some("Song two"), "positive Offset: lines come sooner");
+
+        core.handle(Event::ShiftOffset(-500));
+        assert_eq!(core.handle(Event::ShiftOffset(-500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", -500))]);
+        assert_eq!(core.display(5_200).as_deref(), Some("Song one"), "negative Offset: lines come later");
+    }
+
+    #[test]
+    fn offset_saved_in_local_lyrics_applies_when_the_track_plays_again() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Some(synced("Song", 1_000))));
+        assert_eq!(core.display(4_000).as_deref(), Some("Song two"));
+    }
+
+    #[test]
+    fn offset_hotkeys_do_nothing_without_synced_lyrics() {
+        let mut core = Core::default();
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![]);
+        core.handle(playing("Song", 0, 0));
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![], "still looking up");
+        core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Plain("words".into()))));
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![], "Plain Lyrics with Estimated Timing");
+        assert_eq!(core.display(0).as_deref(), Some("words"));
     }
 
     #[test]
@@ -405,28 +459,28 @@ four
         assert_eq!(core.display(199_000).as_deref(), Some("only line"));
     }
 
-    fn synced(text: &str) -> Lyrics {
-        Lyrics::Synced(vec![Line { time_ms: 0, text: text.into() }])
+    fn one_line(text: &str) -> Lyrics {
+        Lyrics::Synced { lines: vec![Line { time_ms: 0, text: text.into() }], offset_ms: 0 }
     }
 
     #[test]
     fn next_candidate_cycles_through_lrclib_matches_saving_each_and_wraps_to_the_original() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
-        core.handle(Event::LyricsResolved(track("Song"), Some(synced("first match"))));
+        core.handle(Event::LyricsResolved(track("Song"), Some(one_line("first match"))));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::FetchCandidates(track("Song"))]);
         assert_eq!(core.handle(Event::NextCandidate), vec![], "no second search while one is running");
 
         // The current lyrics are among the matches; cycling starts after them.
-        let found = vec![synced("first match"), synced("second match"), Lyrics::Plain("third match".into())];
+        let found = vec![one_line("first match"), one_line("second match"), Lyrics::Plain("third match".into())];
         assert_eq!(
             core.handle(Event::CandidatesResolved(track("Song"), found)),
-            vec![Effect::SaveLyrics(track("Song"), synced("second match"))]
+            vec![Effect::SaveLyrics(track("Song"), one_line("second match"))]
         );
         assert_eq!(core.display(1_000).as_deref(), Some("second match"));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), Lyrics::Plain("third match".into()))]);
         assert_eq!(core.display(1_000).as_deref(), Some("third match"));
-        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), synced("first match"))]);
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), one_line("first match"))]);
         assert_eq!(core.display(1_000).as_deref(), Some("first match"));
     }
 
@@ -434,12 +488,12 @@ four
     fn next_candidate_on_local_lyrics_keeps_them_in_the_cycle() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
-        core.handle(Event::LyricsResolved(track("Song"), Some(synced("tap-synced by me"))));
+        core.handle(Event::LyricsResolved(track("Song"), Some(one_line("tap-synced by me"))));
         core.handle(Event::NextCandidate);
-        core.handle(Event::CandidatesResolved(track("Song"), vec![synced("online")]));
+        core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("online")]));
         assert_eq!(core.display(1_000).as_deref(), Some("online"));
         // Wrapping round restores (and re-saves) the user's own lyrics.
-        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), synced("tap-synced by me"))]);
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), one_line("tap-synced by me"))]);
         assert_eq!(core.display(1_000).as_deref(), Some("tap-synced by me"));
     }
 
@@ -447,9 +501,9 @@ four
     fn next_candidate_with_nothing_else_found_changes_nothing() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
-        core.handle(Event::LyricsResolved(track("Song"), Some(synced("only one"))));
+        core.handle(Event::LyricsResolved(track("Song"), Some(one_line("only one"))));
         core.handle(Event::NextCandidate);
-        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![synced("only one")])), vec![]);
+        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("only one")])), vec![]);
         assert_eq!(core.handle(Event::NextCandidate), vec![]);
         assert_eq!(core.display(1_000).as_deref(), Some("only one"));
     }
@@ -460,7 +514,7 @@ four
         core.handle(playing("Song", 0, 0));
         core.handle(Event::LyricsResolved(track("Song"), None));
         core.handle(Event::NextCandidate);
-        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![synced("a")])), vec![Effect::SaveLyrics(track("Song"), synced("a"))]);
+        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("a")])), vec![Effect::SaveLyrics(track("Song"), one_line("a"))]);
         assert_eq!(core.display(1_000).as_deref(), Some("a"));
     }
 
@@ -469,11 +523,11 @@ four
         let mut core = Core::default();
         assert_eq!(core.handle(Event::NextCandidate), vec![], "nothing playing");
         core.handle(playing("A", 0, 0));
-        core.handle(Event::LyricsResolved(track("A"), Some(synced("a1"))));
+        core.handle(Event::LyricsResolved(track("A"), Some(one_line("a1"))));
         core.handle(Event::NextCandidate);
         core.handle(playing("B", 0, 1_000));
-        core.handle(Event::LyricsResolved(track("B"), Some(synced("b1"))));
-        assert_eq!(core.handle(Event::CandidatesResolved(track("A"), vec![synced("a2")])), vec![], "stale search for A");
+        core.handle(Event::LyricsResolved(track("B"), Some(one_line("b1"))));
+        assert_eq!(core.handle(Event::CandidatesResolved(track("A"), vec![one_line("a2")])), vec![], "stale search for A");
         assert_eq!(core.display(1_000).as_deref(), Some("b1"));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::FetchCandidates(track("B"))]);
     }
@@ -506,7 +560,7 @@ mod lookup_tests {
     }
 
     fn synced(text: &str) -> Lyrics {
-        Lyrics::Synced(vec![Line { time_ms: 1_000, text: text.into() }])
+        Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: text.into() }], offset_ms: 0 }
     }
 
     #[derive(Default)]

@@ -72,6 +72,8 @@ pub struct LyricBar {
 pub enum Input {
     ShowHideHotkey,
     LockUnlockHotkey,
+    /// An Offset hotkey: the Offset change in ms.
+    OffsetHotkey(i64),
     NextCandidateHotkey,
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
@@ -87,7 +89,9 @@ pub enum Input {
 
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
-const HOTKEY_NEXT_CANDIDATE: i32 = 3;
+const HOTKEY_LYRICS_EARLIER: i32 = 3;
+const HOTKEY_LYRICS_LATER: i32 = 4;
+const HOTKEY_NEXT_CANDIDATE: i32 = 5;
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 const GEAR_GAP: i32 = 4; // px between the bar and the gear
@@ -199,6 +203,8 @@ impl LyricBar {
         for (id, combo) in [
             (HOTKEY_SHOW_HIDE, &hotkeys.show_hide),
             (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock),
+            (HOTKEY_LYRICS_EARLIER, &hotkeys.lyrics_earlier),
+            (HOTKEY_LYRICS_LATER, &hotkeys.lyrics_later),
             (HOTKEY_NEXT_CANDIDATE, &hotkeys.next_candidate),
         ] {
             unsafe {
@@ -459,6 +465,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match wparam.0 as i32 {
                 HOTKEY_SHOW_HIDE => push(Input::ShowHideHotkey),
                 HOTKEY_LOCK_UNLOCK => push(Input::LockUnlockHotkey),
+                HOTKEY_LYRICS_EARLIER => push(Input::OffsetHotkey(500)),
+                HOTKEY_LYRICS_LATER => push(Input::OffsetHotkey(-500)),
                 HOTKEY_NEXT_CANDIDATE => push(Input::NextCandidateHotkey),
                 _ => {}
             }

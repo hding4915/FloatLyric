@@ -29,7 +29,7 @@ impl LyricSource for Lrclib {
         hits.into_iter()
             .filter_map(|h| {
                 let lyrics = match (h.synced_lyrics.map(|s| lrc::parse(&s)), h.plain_lyrics) {
-                    (Some(lines), _) if !lines.is_empty() => Lyrics::Synced(lines),
+                    (Some(lines), _) if !lines.is_empty() => Lyrics::Synced { lines, offset_ms: 0 },
                     (_, Some(text)) if !text.trim().is_empty() => Lyrics::Plain(text),
                     _ => return None,
                 };
