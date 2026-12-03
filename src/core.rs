@@ -2,7 +2,7 @@
 //! Pure: no OS, no network. Time is injected as `now_ms` (the Clock port), in the same
 //! epoch as `NowPlaying::updated_at_ms` (Unix ms).
 
-use crate::lrc::Line;
+use crate::lrc::{Line, Lyrics};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -47,9 +47,73 @@ pub trait MediaSource {
     fn now_playing(&self) -> Option<NowPlaying>;
 }
 
-/// Port: where Synced Lyrics come from (LRCLIB). Blocking; the shell runs it off the main loop.
+/// One search result from the LyricSource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub track_name: String,
+    pub duration_ms: i64,
+    pub lyrics: Lyrics,
+}
+
+/// Port: online lyrics search (LRCLIB). Blocking; the shell runs it off the main loop.
 pub trait LyricSource {
-    fn fetch(&self, track: &Track) -> Option<Vec<Line>>;
+    /// `artist: None` searches by title only. Results without any lyrics are left out.
+    fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate>;
+}
+
+/// Port: Local Lyrics in the Lyrics Folder.
+pub trait LyricStore {
+    fn load(&self, track: &Track) -> Option<Lyrics>;
+    fn save(&self, track: &Track, lyrics: &Lyrics);
+}
+
+/// The lookup order: Local Lyrics; else LRCLIB by raw title + artist, by cleaned title + artist,
+/// then by cleaned title alone (exact title match only, since SMTC artist credits often differ
+/// from LRCLIB's). Duration must match within 2 s. Synced beats Plain; what's found is cached.
+pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource) -> Option<Lyrics> {
+    if let Some(local) = store.load(track) {
+        return Some(local);
+    }
+    let cleaned = clean_title(&track.title);
+    let mut searches = vec![(track.title.as_str(), Some(track.artist.as_str()))];
+    if cleaned != track.title {
+        searches.push((cleaned, Some(&track.artist)));
+    }
+    searches.push((cleaned, None));
+
+    let mut plain = None;
+    for (title, artist) in searches {
+        let candidates = source.search(title, artist).into_iter().filter(|c| {
+            (c.duration_ms - track.duration_ms).abs() <= 2_000 && (artist.is_some() || c.track_name == title)
+        });
+        for c in candidates {
+            match c.lyrics {
+                Lyrics::Synced(_) => {
+                    store.save(track, &c.lyrics);
+                    return Some(c.lyrics);
+                }
+                Lyrics::Plain(_) => plain = plain.or(Some(c.lyrics)),
+            }
+        }
+    }
+    if let Some(p) = &plain {
+        store.save(track, p);
+    }
+    plain
+}
+
+/// The title without version decorations: everything from the first " - " ("- Remastered 2011",
+/// "- Live"), then trailing "(...)" / "[...]" groups ("(feat. X)"). Never returns an empty title.
+pub fn clean_title(title: &str) -> &str {
+    let mut t = title.split(" - ").next().unwrap_or(title).trim_end();
+    while let Some(open) = t.strip_suffix(')').and_then(|r| r.rfind('(')).or_else(|| t.strip_suffix(']').and_then(|r| r.rfind('['))) {
+        let shorter = t[..open].trim_end();
+        if shorter.is_empty() {
+            break;
+        }
+        t = shorter;
+    }
+    t
 }
 
 #[derive(Default)]
@@ -195,5 +259,155 @@ mod tests {
         let mut core = Core::default();
         core.handle(Event::NowPlaying(None));
         assert_eq!(core.display(0), None);
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    fn track(title: &str) -> Track {
+        Track { title: title.into(), artist: "Artist".into(), duration_ms: 200_000 }
+    }
+
+    fn synced(text: &str) -> Lyrics {
+        Lyrics::Synced(vec![Line { time_ms: 1_000, text: text.into() }])
+    }
+
+    #[derive(Default)]
+    struct FakeStore(RefCell<HashMap<String, Lyrics>>);
+    impl LyricStore for FakeStore {
+        fn load(&self, track: &Track) -> Option<Lyrics> {
+            self.0.borrow().get(&track.title).cloned()
+        }
+        fn save(&self, track: &Track, lyrics: &Lyrics) {
+            self.0.borrow_mut().insert(track.title.clone(), lyrics.clone());
+        }
+    }
+
+    /// A search: (title, artist).
+    type Query = (&'static str, Option<&'static str>);
+
+    /// Answers searches from a fixed list of query → candidates, and records every search.
+    #[derive(Default)]
+    struct FakeLrclib {
+        answers: Vec<(Query, Vec<Candidate>)>,
+        searches: RefCell<Vec<(String, Option<String>)>>,
+    }
+    impl LyricSource for FakeLrclib {
+        fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate> {
+            self.searches.borrow_mut().push((title.into(), artist.map(Into::into)));
+            self.answers.iter().filter(|((t, a), _)| *t == title && *a == artist).flat_map(|(_, c)| c.clone()).collect()
+        }
+    }
+
+    fn candidate(name: &str, duration_ms: i64, lyrics: Lyrics) -> Candidate {
+        Candidate { track_name: name.into(), duration_ms, lyrics }
+    }
+
+    #[test]
+    fn local_lyrics_win_over_lrclib() {
+        let store = FakeStore::default();
+        store.save(&track("Song"), &synced("dropped by the user"));
+        let lrclib = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, synced("online"))])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("dropped by the user")));
+        assert!(lrclib.searches.borrow().is_empty());
+    }
+
+    #[test]
+    fn found_lyrics_are_cached_so_replaying_needs_no_network() {
+        let store = FakeStore::default();
+        let lrclib = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 201_500, synced("online"))])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("online")));
+        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("online")));
+        assert_eq!(lrclib.searches.borrow().len(), 1);
+    }
+
+    #[test]
+    fn duration_must_match_within_two_seconds() {
+        let lrclib = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![
+                candidate("Song", 230_000, synced("other version")),
+                candidate("Song", 198_000, synced("this version")),
+            ])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &lrclib), Some(synced("this version")));
+    }
+
+    #[test]
+    fn retries_with_the_cleaned_title_when_the_raw_title_misses() {
+        let lrclib = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, synced("cleaned hit"))])],
+            ..Default::default()
+        };
+        let t = track("Song (feat. Someone) - Remastered 2011");
+        assert_eq!(lookup(&t, &FakeStore::default(), &lrclib), Some(synced("cleaned hit")));
+        assert_eq!(
+            lrclib.searches.borrow()[..2],
+            [("Song (feat. Someone) - Remastered 2011".into(), Some("Artist".into())), ("Song".into(), Some("Artist".into()))]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_title_only_search_but_only_for_an_exact_title_match() {
+        let lrclib = FakeLrclib {
+            answers: vec![(("Song", None), vec![
+                candidate("Song (Chinese version)", 200_000, synced("wrong song")),
+                candidate("Song", 200_500, synced("same title, other artist credit")),
+            ])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song - Live"), &FakeStore::default(), &lrclib), Some(synced("same title, other artist credit")));
+
+        let only_similar = FakeLrclib {
+            answers: vec![(("Song", None), vec![candidate("Song (Chinese version)", 200_000, synced("wrong song"))])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &only_similar), None);
+    }
+
+    #[test]
+    fn synced_lyrics_from_a_later_search_beat_plain_lyrics_from_an_earlier_one() {
+        let store = FakeStore::default();
+        let plain_only = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, Lyrics::Plain("words".into()))])],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &store, &plain_only), Some(Lyrics::Plain("words".into())));
+        assert_eq!(store.load(&track("Song")), Some(Lyrics::Plain("words".into())), "Plain Lyrics are cached too");
+
+        let synced_later = FakeLrclib {
+            answers: vec![
+                (("Song", Some("Artist")), vec![candidate("Song", 200_000, Lyrics::Plain("words".into()))]),
+                (("Song", None), vec![candidate("Song", 200_000, synced("timed"))]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &synced_later), Some(synced("timed")));
+    }
+
+    #[test]
+    fn nothing_found_caches_nothing() {
+        let store = FakeStore::default();
+        assert_eq!(lookup(&track("Song"), &store, &FakeLrclib::default()), None);
+        assert_eq!(store.load(&track("Song")), None);
+    }
+
+    #[test]
+    fn cleaned_title_drops_version_suffixes_and_trailing_brackets() {
+        assert_eq!(clean_title("Song - Remastered 2011"), "Song");
+        assert_eq!(clean_title("Song (feat. X)"), "Song");
+        assert_eq!(clean_title("Song [Live] (feat. X) - Radio Edit"), "Song");
+        assert_eq!(clean_title("(I Can't Get No) Satisfaction"), "(I Can't Get No) Satisfaction");
+        assert_eq!(clean_title("(Untitled)"), "(Untitled)");
     }
 }
