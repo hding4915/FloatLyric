@@ -88,7 +88,7 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
-        let mut events = vec![];
+        let mut events = Vec::new();
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
@@ -97,6 +97,7 @@ where
                 Input::TapSyncHotkey => events.push(Event::TapSync),
                 Input::TapNextHotkey => events.push(Event::TapNext(now_ms())),
                 Input::TapUndoHotkey => events.push(Event::TapUndo),
+                Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -142,7 +143,7 @@ where
                             let _ = tx.send(Event::LyricsResolved(track, found));
                         });
                     }
-                    Effect::SaveLyrics(track, synced) => lyrics.0.save(&track, &synced),
+                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l), // one small file write
                 }
             }
         }

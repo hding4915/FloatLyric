@@ -76,6 +76,8 @@ pub enum Input {
     TapSyncHotkey,
     TapNextHotkey,
     TapUndoHotkey,
+    /// An Offset hotkey: the Offset change in ms.
+    OffsetHotkey(i64),
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
@@ -90,9 +92,11 @@ pub enum Input {
 
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
-const HOTKEY_TAP_SYNC: i32 = 3;
-const HOTKEY_TAP_NEXT: i32 = 4;
-const HOTKEY_TAP_UNDO: i32 = 5;
+const HOTKEY_LYRICS_EARLIER: i32 = 3;
+const HOTKEY_LYRICS_LATER: i32 = 4;
+const HOTKEY_TAP_SYNC: i32 = 5;
+const HOTKEY_TAP_NEXT: i32 = 6;
+const HOTKEY_TAP_UNDO: i32 = 7;
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 const GEAR_GAP: i32 = 4; // px between the bar and the gear
@@ -207,6 +211,8 @@ impl LyricBar {
             (HOTKEY_TAP_SYNC, &hotkeys.tap_sync),
             (HOTKEY_TAP_NEXT, &hotkeys.tap_next),
             (HOTKEY_TAP_UNDO, &hotkeys.tap_undo),
+            (HOTKEY_LYRICS_EARLIER, &hotkeys.lyrics_earlier),
+            (HOTKEY_LYRICS_LATER, &hotkeys.lyrics_later),
         ] {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
@@ -469,6 +475,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 HOTKEY_TAP_SYNC => push(Input::TapSyncHotkey),
                 HOTKEY_TAP_NEXT => push(Input::TapNextHotkey),
                 HOTKEY_TAP_UNDO => push(Input::TapUndoHotkey),
+                HOTKEY_LYRICS_EARLIER => push(Input::OffsetHotkey(500)),
+                HOTKEY_LYRICS_LATER => push(Input::OffsetHotkey(-500)),
                 _ => {}
             }
             LRESULT(0)
