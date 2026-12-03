@@ -32,17 +32,21 @@ impl NowPlaying {
 pub enum Event {
     /// `None`: no Spotify session.
     NowPlaying(Option<NowPlaying>),
-    /// `None`: no Synced Lyrics found for this track.
-    LyricsResolved(Track, Option<Vec<Line>>),
+    /// `None`: no lyrics found for this track.
+    LyricsResolved(Track, Option<Lyrics>),
     /// The `hide_when_paused` setting from config.toml.
     HideWhenPaused(bool),
     /// The show/hide hotkey.
     ToggleShown,
+    /// An Offset hotkey: change the current track's Offset by this many ms (positive: lines sooner).
+    ShiftOffset(i64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     FetchLyrics(Track),
+    /// Write these Local Lyrics for the track (the LyricStore's `save`).
+    SaveLyrics(Track, Lyrics),
 }
 
 /// Port: where Now Playing comes from (SMTC, filtered to Spotify).
@@ -92,7 +96,7 @@ pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource)
         });
         for c in candidates {
             match c.lyrics {
-                Lyrics::Synced(_) => {
+                Lyrics::Synced { .. } => {
                     store.save(track, &c.lyrics);
                     return Some(c.lyrics);
                 }
@@ -123,8 +127,8 @@ pub fn clean_title(title: &str) -> &str {
 #[derive(Default)]
 pub struct Core {
     now_playing: Option<NowPlaying>,
-    /// Synced Lyrics of the current track; `None` while looking up or when none were found.
-    lyrics: Option<Vec<Line>>,
+    /// Synced Lyrics of the current track and their Offset; `None` while looking up or when none were found.
+    lyrics: Option<(Vec<Line>, i64)>,
     hide_when_paused: bool,
     /// Hidden by the user with the show/hide hotkey.
     user_hidden: bool,
@@ -146,7 +150,11 @@ impl Core {
             }
             Event::LyricsResolved(track, lyrics) => {
                 if self.now_playing.as_ref().is_some_and(|n| n.track == track) {
-                    self.lyrics = lyrics;
+                    // Plain Lyrics aren't shown yet (Estimated Timing is #10).
+                    self.lyrics = match lyrics {
+                        Some(Lyrics::Synced { lines, offset_ms }) => Some((lines, offset_ms)),
+                        _ => None,
+                    };
                 }
                 vec![]
             }
@@ -158,14 +166,23 @@ impl Core {
                 self.user_hidden = !self.user_hidden;
                 vec![]
             }
+            Event::ShiftOffset(delta_ms) => match (&self.now_playing, &mut self.lyrics) {
+                (Some(n), Some((lines, offset_ms))) => {
+                    *offset_ms += delta_ms;
+                    vec![Effect::SaveLyrics(n.track.clone(), Lyrics::Synced { lines: lines.clone(), offset_ms: *offset_ms })]
+                }
+                _ => vec![],
+            },
         }
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<String> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
-        let position = n.position_at(now_ms);
-        let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
+        let line = self.lyrics.as_ref().and_then(|(ls, offset_ms)| {
+            let position = n.position_at(now_ms) + offset_ms;
+            ls.iter().rev().find(|l| l.time_ms <= position)
+        });
         Some(match line {
             Some(l) => l.text.clone(),
             None => format!("{} – {}", n.track.title, n.track.artist),
@@ -189,12 +206,53 @@ mod tests {
     fn lyrics(title: &str) -> Event {
         Event::LyricsResolved(
             track(title),
-            Some(vec![
+            Some(synced(title, 0)),
+        )
+    }
+
+    fn synced(title: &str, offset_ms: i64) -> Lyrics {
+        Lyrics::Synced {
+            lines: vec![
                 Line { time_ms: 1_000, text: format!("{title} one") },
                 Line { time_ms: 5_000, text: format!("{title} two") },
                 Line { time_ms: 9_000, text: format!("{title} three") },
-            ]),
-        )
+            ],
+            offset_ms,
+        }
+    }
+
+    #[test]
+    fn offset_hotkeys_shift_which_line_shows_and_save_the_offset_with_the_lyrics() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        assert_eq!(core.display(4_700).as_deref(), Some("Song one"));
+
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", 500))]);
+        assert_eq!(core.display(4_700).as_deref(), Some("Song two"), "positive Offset: lines come sooner");
+
+        core.handle(Event::ShiftOffset(-500));
+        assert_eq!(core.handle(Event::ShiftOffset(-500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", -500))]);
+        assert_eq!(core.display(5_200).as_deref(), Some("Song one"), "negative Offset: lines come later");
+    }
+
+    #[test]
+    fn offset_saved_in_local_lyrics_applies_when_the_track_plays_again() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Some(synced("Song", 1_000))));
+        assert_eq!(core.display(4_000).as_deref(), Some("Song two"));
+    }
+
+    #[test]
+    fn offset_hotkeys_do_nothing_without_synced_lyrics() {
+        let mut core = Core::default();
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![]);
+        core.handle(playing("Song", 0, 0));
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![], "still looking up");
+        core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Plain("words".into()))));
+        assert_eq!(core.handle(Event::ShiftOffset(500)), vec![]);
+        assert_eq!(core.display(0).as_deref(), Some("Song – Artist"));
     }
 
     #[test]
@@ -317,7 +375,7 @@ mod lookup_tests {
     }
 
     fn synced(text: &str) -> Lyrics {
-        Lyrics::Synced(vec![Line { time_ms: 1_000, text: text.into() }])
+        Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: text.into() }], offset_ms: 0 }
     }
 
     #[derive(Default)]

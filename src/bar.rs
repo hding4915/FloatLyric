@@ -60,6 +60,8 @@ pub struct LyricBar {
 pub enum Input {
     ShowHideHotkey,
     LockUnlockHotkey,
+    /// An Offset hotkey: the Offset change in ms.
+    OffsetHotkey(i64),
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
@@ -68,6 +70,8 @@ pub enum Input {
 
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
+const HOTKEY_LYRICS_EARLIER: i32 = 3;
+const HOTKEY_LYRICS_LATER: i32 = 4;
 
 thread_local! {
     static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
@@ -138,7 +142,12 @@ impl LyricBar {
 
     /// (Re)binds the global hotkeys. A combination another app already holds is reported and skipped.
     pub fn register_hotkeys(&self, hotkeys: &Hotkeys) {
-        for (id, combo) in [(HOTKEY_SHOW_HIDE, &hotkeys.show_hide), (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock)] {
+        for (id, combo) in [
+            (HOTKEY_SHOW_HIDE, &hotkeys.show_hide),
+            (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock),
+            (HOTKEY_LYRICS_EARLIER, &hotkeys.lyrics_earlier),
+            (HOTKEY_LYRICS_LATER, &hotkeys.lyrics_later),
+        ] {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
                 let registered = config::parse_hotkey(combo).map_err(|e| e.to_string()).and_then(|(mods, vk)| {
@@ -310,6 +319,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match wparam.0 as i32 {
                 HOTKEY_SHOW_HIDE => push(Input::ShowHideHotkey),
                 HOTKEY_LOCK_UNLOCK => push(Input::LockUnlockHotkey),
+                HOTKEY_LYRICS_EARLIER => push(Input::OffsetHotkey(500)),
+                HOTKEY_LYRICS_LATER => push(Input::OffsetHotkey(-500)),
                 _ => {}
             }
             LRESULT(0)

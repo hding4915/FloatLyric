@@ -3,7 +3,7 @@
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
-use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc};
+use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, smtc::Smtc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -86,11 +86,13 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
+        let mut events = Vec::new();
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::OffsetHotkey(delta_ms) => events.push(Event::ShiftOffset(delta_ms)),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -116,18 +118,19 @@ where
             shown = None;
         }
 
-        let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
+        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
-            for Effect::FetchLyrics(track) in core.handle(event) {
-                let (tx, lyrics) = (tx.clone(), lyrics.clone());
-                std::thread::spawn(move || {
-                    // Plain Lyrics stay cached for later tickets; the bar only uses Synced Lyrics for now.
-                    let found = match core::lookup(&track, &lyrics.0, &lyrics.1) {
-                        Some(Lyrics::Synced(lines)) => Some(lines),
-                        _ => None,
-                    };
-                    let _ = tx.send(Event::LyricsResolved(track, found));
-                });
+            for effect in core.handle(event) {
+                match effect {
+                    Effect::FetchLyrics(track) => {
+                        let (tx, lyrics) = (tx.clone(), lyrics.clone());
+                        std::thread::spawn(move || {
+                            let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                            let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l), // one small file write
+                }
             }
         }
         let now = core.display(now_ms());
