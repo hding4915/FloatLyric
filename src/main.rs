@@ -2,8 +2,8 @@
 
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
-use floatlyric::core::{Core, Effect, Event, LyricSource, MediaSource};
-use floatlyric::{lrclib::Lrclib, smtc::Smtc};
+use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
+use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,9 +14,10 @@ fn now_ms() -> i64 {
 }
 
 fn main() -> windows::core::Result<()> {
+    let folder = LyricsFolder::default_location().expect("APPDATA is not set");
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    run(Smtc::new()?, Arc::new(Lrclib), lyric_bar, config);
+    run(Smtc::new()?, Arc::new((folder, Lrclib)), lyric_bar, config);
     Ok(())
 }
 
@@ -73,7 +74,11 @@ impl ConfigFile {
     }
 }
 
-fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'static>, mut lyric_bar: LyricBar, mut config: ConfigFile) {
+fn run<S, L>(media: impl MediaSource, lyrics: Arc<(S, L)>, mut lyric_bar: LyricBar, mut config: ConfigFile)
+where
+    S: LyricStore + Send + Sync + 'static,
+    L: LyricSource + Send + Sync + 'static,
+{
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
     core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
@@ -116,7 +121,11 @@ fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'st
             for Effect::FetchLyrics(track) in core.handle(event) {
                 let (tx, lyrics) = (tx.clone(), lyrics.clone());
                 std::thread::spawn(move || {
-                    let found = lyrics.fetch(&track);
+                    // Plain Lyrics stay cached for later tickets; the bar only uses Synced Lyrics for now.
+                    let found = match core::lookup(&track, &lyrics.0, &lyrics.1) {
+                        Some(Lyrics::Synced(lines)) => Some(lines),
+                        _ => None,
+                    };
                     let _ = tx.send(Event::LyricsResolved(track, found));
                 });
             }
