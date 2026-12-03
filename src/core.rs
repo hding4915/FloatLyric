@@ -32,8 +32,8 @@ impl NowPlaying {
 pub enum Event {
     /// `None`: no Spotify session.
     NowPlaying(Option<NowPlaying>),
-    /// `None`: no Synced Lyrics found for this track.
-    LyricsResolved(Track, Option<Vec<Line>>),
+    /// `None`: no lyrics found for this track.
+    LyricsResolved(Track, Option<Lyrics>),
     /// The `hide_when_paused` setting from config.toml.
     HideWhenPaused(bool),
     /// The show/hide hotkey.
@@ -120,10 +120,17 @@ pub fn clean_title(title: &str) -> &str {
     t
 }
 
+/// Estimated Timing: non-blank lines of Plain Lyrics spread evenly over the track's duration.
+fn estimated_timing(text: &str, duration_ms: i64) -> Vec<Line> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let n = lines.len() as i64;
+    lines.into_iter().zip(0..).map(|(l, i)| Line { time_ms: i * duration_ms / n, text: l.into() }).collect()
+}
+
 #[derive(Default)]
 pub struct Core {
     now_playing: Option<NowPlaying>,
-    /// Synced Lyrics of the current track; `None` while looking up or when none were found.
+    /// Lines of the current track (Plain Lyrics with Estimated Timing); `None` while looking up or when none were found.
     lyrics: Option<Vec<Line>>,
     hide_when_paused: bool,
     /// Hidden by the user with the show/hide hotkey.
@@ -146,7 +153,10 @@ impl Core {
             }
             Event::LyricsResolved(track, lyrics) => {
                 if self.now_playing.as_ref().is_some_and(|n| n.track == track) {
-                    self.lyrics = lyrics;
+                    self.lyrics = lyrics.map(|l| match l {
+                        Lyrics::Synced(lines) => lines,
+                        Lyrics::Plain(text) => estimated_timing(&text, track.duration_ms),
+                    });
                 }
                 vec![]
             }
@@ -189,11 +199,11 @@ mod tests {
     fn lyrics(title: &str) -> Event {
         Event::LyricsResolved(
             track(title),
-            Some(vec![
+            Some(Lyrics::Synced(vec![
                 Line { time_ms: 1_000, text: format!("{title} one") },
                 Line { time_ms: 5_000, text: format!("{title} two") },
                 Line { time_ms: 9_000, text: format!("{title} three") },
-            ]),
+            ])),
         )
     }
 
@@ -287,6 +297,38 @@ mod tests {
 
         core.handle(lyrics("B"));
         assert_eq!(core.display(12_000).as_deref(), Some("B one"));
+    }
+
+    fn plain(title: &str, text: &str) -> Event {
+        Event::LyricsResolved(track(title), Some(Lyrics::Plain(text.into())))
+    }
+
+    #[test]
+    fn plain_lyrics_are_spread_evenly_over_the_track_skipping_blank_lines() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        // 200 s track, 4 non-blank lines: each gets 50 s.
+        core.handle(plain("Song", "one
+
+two
+  
+three
+four
+"));
+        assert_eq!(core.display(0).as_deref(), Some("one"));
+        assert_eq!(core.display(49_999).as_deref(), Some("one"));
+        assert_eq!(core.display(50_000).as_deref(), Some("two"));
+        assert_eq!(core.display(120_000).as_deref(), Some("three"));
+        assert_eq!(core.display(199_000).as_deref(), Some("four"));
+    }
+
+    #[test]
+    fn a_single_plain_line_shows_for_the_whole_track() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "  only line  "));
+        assert_eq!(core.display(0).as_deref(), Some("only line"));
+        assert_eq!(core.display(199_000).as_deref(), Some("only line"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
-use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc, startup};
+use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, smtc::Smtc, startup};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -132,11 +132,7 @@ where
             for Effect::FetchLyrics(track) in core.handle(event) {
                 let (tx, lyrics) = (tx.clone(), lyrics.clone());
                 std::thread::spawn(move || {
-                    // Plain Lyrics stay cached for later tickets; the bar only uses Synced Lyrics for now.
-                    let found = match core::lookup(&track, &lyrics.0, &lyrics.1) {
-                        Some(Lyrics::Synced(lines)) => Some(lines),
-                        _ => None,
-                    };
+                    let found = core::lookup(&track, &lyrics.0, &lyrics.1);
                     let _ = tx.send(Event::LyricsResolved(track, found));
                 });
             }
