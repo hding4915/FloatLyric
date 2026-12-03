@@ -76,9 +76,36 @@ impl ConfigFile {
     }
 }
 
-fn run<S, L>(media: impl MediaSource, lyrics: Arc<(S, L)>, mut lyric_bar: LyricBar, mut config: ConfigFile)
+/// Runs the Lyric Extractor (blocking) and returns the Synced Lyrics it wrote to the Lyrics Folder:
+/// `extractor --artist <artist> --title <title> --duration <seconds> <plain-lyrics.txt> -o <out.lrc>`.
+/// It finds the audio itself; FloatLyric has none.
+fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder) -> Result<floatlyric::lrc::Lyrics, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000; // a console extractor would otherwise flash a window
+    let out = folder.path(track);
+    let input = std::env::temp_dir().join(out.with_extension("txt").file_name().unwrap_or_default());
+    std::fs::write(&input, plain).map_err(|e| format!("{}: {e}", input.display()))?;
+    std::fs::create_dir_all(&folder.0).map_err(|e| format!("{}: {e}", folder.0.display()))?;
+    let run = std::process::Command::new(exe)
+        .args(["--artist", &track.artist, "--title", &track.title, "--duration", &(track.duration_ms / 1000).to_string()])
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = std::fs::remove_file(&input);
+    let run = run.map_err(|e| format!("{}: {e}", exe.display()))?;
+    if !run.status.success() {
+        return Err(format!("{} ({})", String::from_utf8_lossy(&run.stderr).trim(), run.status));
+    }
+    match folder.load(track) {
+        Some(l @ floatlyric::lrc::Lyrics::Synced(_)) => Ok(l),
+        _ => Err(format!("{} has no Synced Lyrics", out.display())),
+    }
+}
+
+fn run<L>(media: impl MediaSource, lyrics: Arc<(LyricsFolder, L)>, mut lyric_bar: LyricBar, mut config: ConfigFile)
 where
-    S: LyricStore + Send + Sync + 'static,
     L: LyricSource + Send + Sync + 'static,
 {
     let (tx, rx) = mpsc::channel();
@@ -88,6 +115,7 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
+        let mut events = vec![];
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
@@ -107,13 +135,14 @@ where
                     config.save();
                     restyle = true;
                 }
-                Input::OpenMenu => lyric_bar.open_menu(),
+                Input::OpenMenu => lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics())),
                 Input::OpenConfig => bar::open_file(&config.path),
                 Input::StartWithWindows => {
                     if let Err(e) = startup::set(!startup::enabled()) {
                         eprintln!("Start with Windows not changed: {e}");
                     }
                 }
+                Input::GenerateLyrics => events.push(Event::GenerateLyrics),
                 Input::Quit => return,
             }
         }
@@ -127,14 +156,25 @@ where
             shown = None;
         }
 
-        let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
+        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
         for event in events {
-            for Effect::FetchLyrics(track) in core.handle(event) {
+            for effect in core.handle(event) {
                 let (tx, lyrics) = (tx.clone(), lyrics.clone());
-                std::thread::spawn(move || {
-                    let found = core::lookup(&track, &lyrics.0, &lyrics.1);
-                    let _ = tx.send(Event::LyricsResolved(track, found));
-                });
+                match effect {
+                    Effect::FetchLyrics(track) => std::thread::spawn(move || {
+                        let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                        let _ = tx.send(Event::LyricsResolved(track, found));
+                    }),
+                    Effect::RunExtractor(track, text) => {
+                        let Some(exe) = config.config.lyric_extractor.clone() else { continue };
+                        std::thread::spawn(move || match extract(&exe, &track, &text, &lyrics.0) {
+                            Ok(found) => {
+                                let _ = tx.send(Event::LyricsResolved(track, Some(found)));
+                            }
+                            Err(e) => bar::report_error(&format!("Generating lyrics for {} failed: {e}", track.title)),
+                        })
+                    }
+                };
             }
         }
         let now = core.display(now_ms());
@@ -145,5 +185,45 @@ where
             }
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use floatlyric::lrc::{Line, Lyrics};
+
+    /// A stub Lyric Extractor (a .cmd script) in a fresh temp folder that also holds the Lyrics Folder.
+    fn stub(name: &str, script: &str) -> (PathBuf, LyricsFolder) {
+        let dir = std::env::temp_dir().join(format!("floatlyric-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("extractor.cmd");
+        std::fs::write(&exe, script).unwrap();
+        (exe, LyricsFolder(dir.join("lyrics")))
+    }
+
+    fn track() -> core::Track {
+        core::Track { title: "Song".into(), artist: "Artist".into(), duration_ms: 200_000 }
+    }
+
+    #[test]
+    fn extractor_output_is_read_back_as_synced_lyrics() {
+        // %9 is the path after -o; %7 the Plain Lyrics file, which must hold the text.
+        let (exe, folder) = stub("ok", "@echo off\r\nfindstr /c:\"la la\" %7 >nul || exit /b 3\r\n> %9 echo [00:01.00]la la\r\n");
+        let found = extract(&exe, &track(), "la la", &folder);
+        assert_eq!(found, Ok(Lyrics::Synced(vec![Line { time_ms: 1_000, text: "la la".into() }])));
+    }
+
+    #[test]
+    fn extractor_failure_is_an_error_not_a_panic() {
+        let (exe, folder) = stub("fail", "@echo off\r\necho no audio found 1>&2\r\nexit /b 2\r\n");
+        let err = extract(&exe, &track(), "la la", &folder).unwrap_err();
+        assert!(err.contains("no audio found"), "{err}");
+
+        let (exe, folder) = stub("silent", "@echo off\r\n");
+        assert!(extract(&exe, &track(), "la la", &folder).is_err(), "exit 0 without a .lrc");
+
+        assert!(extract(Path::new("does-not-exist.exe"), &track(), "x", &folder).is_err());
     }
 }

@@ -12,7 +12,8 @@ impl LyricsFolder {
         Some(LyricsFolder(PathBuf::from(std::env::var_os("APPDATA")?).join("FloatLyric").join("lyrics")))
     }
 
-    fn path(&self, track: &Track) -> PathBuf {
+    /// Where `track`'s Local Lyrics live.
+    pub fn path(&self, track: &Track) -> PathBuf {
         // Characters Windows forbids in file names become '_'.
         let name: String = format!("{} - {}.lrc", track.artist, track.title)
             .chars()

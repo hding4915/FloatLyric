@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu, GetClientRect,
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    MB_ICONWARNING, MB_OK, MF_CHECKED, MF_ENABLED, MessageBoxW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
 };
@@ -81,6 +81,7 @@ pub enum Input {
     // Menu items. Show/hide and lock/unlock reuse the hotkey inputs above.
     OpenConfig,
     StartWithWindows,
+    GenerateLyrics,
     Quit,
 }
 
@@ -241,12 +242,14 @@ impl LyricBar {
     }
 
     /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
-    pub fn open_menu(&self) {
+    /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
+    pub fn open_menu(&self, generate_lyrics: Option<bool>) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
         const START_WITH_WINDOWS: usize = 4;
         const QUIT: usize = 5;
+        const GENERATE_LYRICS: usize = 6;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -255,6 +258,10 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
+            if let Some(enabled) = generate_lyrics {
+                let grey = if enabled { MF_ENABLED } else { MF_GRAYED };
+                let _ = AppendMenuW(menu, MF_STRING | grey, GENERATE_LYRICS, w!("Generate lyrics for this track"));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
             let mut at = POINT::default();
@@ -269,6 +276,7 @@ impl LyricBar {
                 LOCKED => Input::LockUnlockHotkey,
                 OPEN_CONFIG => Input::OpenConfig,
                 START_WITH_WINDOWS => Input::StartWithWindows,
+                GENERATE_LYRICS => Input::GenerateLyrics,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };
@@ -385,6 +393,16 @@ pub fn open_file(path: &std::path::Path) {
         if ShellExecuteW(None, w!("open"), file, None, None, SW_SHOWNORMAL).0 as isize <= 32 {
             ShellExecuteW(None, w!("open"), w!("notepad.exe"), file, None, SW_SHOWNORMAL);
         }
+    }
+}
+
+/// Tells the user something failed: stderr, plus a message box (release builds have no console).
+/// Blocks until dismissed, so call it off the main loop.
+pub fn report_error(text: &str) {
+    eprintln!("{text}");
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("FloatLyric"), MB_ICONWARNING | MB_OK);
     }
 }
 

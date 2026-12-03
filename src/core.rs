@@ -38,11 +38,15 @@ pub enum Event {
     HideWhenPaused(bool),
     /// The show/hide hotkey.
     ToggleShown,
+    /// The Menu's "generate lyrics for this track".
+    GenerateLyrics,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     FetchLyrics(Track),
+    /// Run the Lyric Extractor on the track's Plain Lyrics (the text).
+    RunExtractor(Track, String),
 }
 
 /// Port: where Now Playing comes from (SMTC, filtered to Spotify).
@@ -132,6 +136,8 @@ pub struct Core {
     now_playing: Option<NowPlaying>,
     /// Lines of the current track (Plain Lyrics with Estimated Timing); `None` while looking up or when none were found.
     lyrics: Option<Vec<Line>>,
+    /// The current track's Plain Lyrics text, when that's what it has: the Lyric Extractor's input.
+    plain: Option<String>,
     hide_when_paused: bool,
     /// Hidden by the user with the show/hide hotkey.
     user_hidden: bool,
@@ -145,6 +151,7 @@ impl Core {
                 self.now_playing = np;
                 if changed {
                     self.lyrics = None;
+                    self.plain = None;
                 }
                 match &self.now_playing {
                     Some(n) if changed => vec![Effect::FetchLyrics(n.track.clone())],
@@ -153,9 +160,14 @@ impl Core {
             }
             Event::LyricsResolved(track, lyrics) => {
                 if self.now_playing.as_ref().is_some_and(|n| n.track == track) {
+                    self.plain = None;
                     self.lyrics = lyrics.map(|l| match l {
                         Lyrics::Synced(lines) => lines,
-                        Lyrics::Plain(text) => estimated_timing(&text, track.duration_ms),
+                        Lyrics::Plain(text) => {
+                            let lines = estimated_timing(&text, track.duration_ms);
+                            self.plain = Some(text);
+                            lines
+                        }
                     });
                 }
                 vec![]
@@ -168,7 +180,16 @@ impl Core {
                 self.user_hidden = !self.user_hidden;
                 vec![]
             }
+            Event::GenerateLyrics => match (&self.now_playing, &self.plain) {
+                (Some(n), Some(text)) => vec![Effect::RunExtractor(n.track.clone(), text.clone())],
+                _ => vec![],
+            },
         }
+    }
+
+    /// Whether the Menu's "generate lyrics for this track" is enabled: the track has Plain Lyrics.
+    pub fn can_generate_lyrics(&self) -> bool {
+        self.plain.is_some()
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
@@ -329,6 +350,33 @@ four
         core.handle(plain("Song", "  only line  "));
         assert_eq!(core.display(0).as_deref(), Some("only line"));
         assert_eq!(core.display(199_000).as_deref(), Some("only line"));
+    }
+
+    #[test]
+    fn generate_lyrics_runs_the_extractor_only_on_plain_lyrics_and_its_result_replaces_them() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        assert!(!core.can_generate_lyrics(), "still looking up");
+        assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
+
+        core.handle(lyrics("Song"));
+        assert!(!core.can_generate_lyrics(), "already Synced Lyrics");
+        assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
+
+        core.handle(plain("Song", "one
+two"));
+        assert!(core.can_generate_lyrics());
+        assert_eq!(core.handle(Event::GenerateLyrics), vec![Effect::RunExtractor(track("Song"), "one
+two".into())]);
+
+        // The extractor's .lrc arrives like any other lookup result.
+        core.handle(lyrics("Song"));
+        assert_eq!(core.display(5_000).as_deref(), Some("Song two"));
+        assert!(!core.can_generate_lyrics());
+
+        core.handle(plain("Song", "one"));
+        core.handle(playing("Other", 0, 0));
+        assert!(!core.can_generate_lyrics(), "Plain Lyrics belong to the previous track");
     }
 
     #[test]
