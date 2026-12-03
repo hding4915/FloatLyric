@@ -180,7 +180,6 @@ to
                 Input::Quit => return,
             }
         }
-        lyric_bar.track_hover(now_ms());
         if restyle {
             core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
             store = Arc::new(lyrics_folder(&config.config));
@@ -230,6 +229,7 @@ to
                 Err(e) => eprintln!("Lyric Bar draw failed: {e}"), // retried next tick
             }
         }
+        lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
         std::thread::sleep(Duration::from_millis(100));
     }
 }
