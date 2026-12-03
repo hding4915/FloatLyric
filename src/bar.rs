@@ -3,10 +3,13 @@
 //! font fallback covers CJK, so no fonts are bundled. Manual QA only (spec #1, Testing Decisions).
 //!
 //! Locked: clicks pass through. Unlocked: drag to move, mouse wheel to resize.
+//! The Menu opens from the tray icon, or from a gear window that shows while the cursor is over
+//! the bar; the cursor is polled, so this works while Locked too.
 
 use crate::config::{self, Config, Hotkeys, Position};
 use std::cell::{Cell, RefCell};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use std::os::windows::ffi::OsStrExt;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -22,8 +25,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+    ANTIALIASED_QUALITY, BeginPaint, CLIP_DEFAULT_PRECIS, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PtInRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::HiDpi::{
@@ -34,9 +40,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_MOUSEWHEEL, WM_NCHITTEST, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
     SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu, GetClientRect,
+    GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
 };
-use windows::core::{Result, w};
+use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 const PAD_X: f32 = 16.0;
@@ -53,6 +63,8 @@ pub struct LyricBar {
     background_opacity: f32,
     position: Option<Position>,
     locked: bool,
+    gear: HWND,
+    hover: Hover,
 }
 
 /// What the user did to the Lyric Bar, collected by `pump_messages`.
@@ -64,10 +76,19 @@ pub enum Input {
     Moved(Position),
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
     Wheel(i32),
+    /// The tray icon or the gear was clicked; call `open_menu`.
+    OpenMenu,
+    // Menu items. Show/hide and lock/unlock reuse the hotkey inputs above.
+    OpenConfig,
+    StartWithWindows,
+    Quit,
 }
 
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
+const WM_TRAY: u32 = WM_APP + 1;
+const TRAY_ID: u32 = 1;
+const GEAR_GAP: i32 = 4; // px between the bar and the gear
 
 thread_local! {
     static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
@@ -98,6 +119,39 @@ impl LyricBar {
                 Some(instance.into()),
                 None,
             )?;
+            let gear_class = w!("FloatLyricGear");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(gear_proc),
+                hInstance: instance.into(),
+                lpszClassName: gear_class,
+                hCursor: LoadCursorW(None, IDC_HAND)?,
+                ..Default::default()
+            });
+            let gear = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                gear_class,
+                w!("FloatLyric Menu"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )?;
+            // shortcut: stock icon and no re-add after Explorer restarts (TaskbarCreated); add both if missed.
+            let mut tray = tray_data(hwnd);
+            tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            tray.uCallbackMessage = WM_TRAY;
+            tray.hIcon = LoadIconW(None, IDI_APPLICATION)?;
+            for (d, c) in tray.szTip.iter_mut().zip("FloatLyric".encode_utf16()) {
+                *d = c;
+            }
+            if !Shell_NotifyIconW(NIM_ADD, &tray).as_bool() {
+                eprintln!("Tray icon not added; the gear still opens the Menu");
+            }
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = text_format(&dwrite, config)?;
@@ -123,6 +177,8 @@ impl LyricBar {
                 background_opacity: config.background_opacity,
                 position: config.position,
                 locked: true,
+                gear,
+                hover: Hover::default(),
             })
         }
     }
@@ -163,6 +219,60 @@ impl LyricBar {
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let t = WS_EX_TRANSPARENT.0 as isize;
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if locked { style | t } else { style & !t });
+        }
+    }
+
+    /// Shows or hides the gear next to the bar from where the cursor is; call it every tick.
+    pub fn track_hover(&mut self, now_ms: i64) {
+        unsafe {
+            let shown = IsWindowVisible(self.hwnd).as_bool();
+            let (mut bar, mut cursor) = (RECT::default(), POINT::default());
+            let ok = shown && GetWindowRect(self.hwnd, &mut bar).is_ok() && GetCursorPos(&mut cursor).is_ok();
+            let size = bar.bottom - bar.top;
+            let gear = RECT { left: bar.right + GEAR_GAP, top: bar.top, right: bar.right + GEAR_GAP + size, bottom: bar.bottom };
+            // the gap counts as over, so crossing it to reach the gear doesn't start the timeout
+            let over = ok && PtInRect(&RECT { right: gear.right, ..bar }, cursor).as_bool();
+            if self.hover.gear_visible(over, now_ms) && shown {
+                let _ = SetWindowPos(self.gear, Some(HWND_TOPMOST), gear.left, gear.top, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            } else {
+                let _ = ShowWindow(self.gear, SW_HIDE);
+            }
+        }
+    }
+
+    /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
+    pub fn open_menu(&self) {
+        const SHOW_HIDE: usize = 1;
+        const LOCKED: usize = 2;
+        const OPEN_CONFIG: usize = 3;
+        const START_WITH_WINDOWS: usize = 4;
+        const QUIT: usize = 5;
+        let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let _ = AppendMenuW(menu, MF_STRING, SHOW_HIDE, w!("Show / hide"));
+            let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
+            let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            // Without being foreground, the menu wouldn't close on a click elsewhere (TrackPopupMenu docs).
+            let _ = SetForegroundWindow(self.hwnd);
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, self.hwnd, None).0 as usize;
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            let input = match chosen {
+                SHOW_HIDE => Input::ShowHideHotkey,
+                LOCKED => Input::LockUnlockHotkey,
+                OPEN_CONFIG => Input::OpenConfig,
+                START_WITH_WINDOWS => Input::StartWithWindows,
+                QUIT => Input::Quit,
+                _ => return, // dismissed
+            };
+            INPUTS.with_borrow_mut(|v| v.push(input));
         }
     }
 
@@ -254,6 +364,30 @@ impl LyricBar {
     }
 }
 
+impl Drop for LyricBar {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(self.hwnd)); // else a dead icon stays until hovered
+        }
+    }
+}
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TRAY_ID, ..Default::default() }
+}
+
+/// Opens `path` in the app associated with its type, or Notepad when there is none (`.toml` often has none).
+pub fn open_file(path: &std::path::Path) {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let file = PCWSTR(wide.as_ptr());
+    unsafe {
+        // ShellExecuteW returns a value > 32 on success.
+        if ShellExecuteW(None, w!("open"), file, None, None, SW_SHOWNORMAL).0 as isize <= 32 {
+            ShellExecuteW(None, w!("open"), w!("notepad.exe"), file, None, SW_SHOWNORMAL);
+        }
+    }
+}
+
 fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
     unsafe {
         let font: Vec<u16> = config.font.encode_utf16().chain([0]).collect();
@@ -306,6 +440,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             LRESULT(0)
         }
+        WM_TRAY => {
+            if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
+                push(Input::OpenMenu);
+            }
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             match wparam.0 as i32 {
                 HOTKEY_SHOW_HIDE => push(Input::ShowHideHotkey),
@@ -315,5 +455,68 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// The gear: a small square that opens the Menu when clicked.
+extern "system" fn gear_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONUP => {
+            INPUTS.with_borrow_mut(|v| v.push(Input::OpenMenu));
+            LRESULT(0)
+        }
+        WM_PAINT => unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let bg = CreateSolidBrush(COLORREF(0x202020));
+            FillRect(dc, &r, bg);
+            let font = CreateFontW(-(r.bottom * 7 / 10), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI Symbol"));
+            let old = SelectObject(dc, font.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0xFFFFFF));
+            let mut gear: Vec<u16> = "\u{2699}".encode_utf16().collect();
+            DrawTextW(dc, &mut gear, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, old);
+            let _ = DeleteObject(font.into());
+            let _ = DeleteObject(bg.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// When the gear shows: while the cursor is over the bar or the gear, and for `GEAR_LINGER_MS` after.
+#[derive(Default)]
+struct Hover {
+    last_over_ms: Option<i64>,
+}
+
+const GEAR_LINGER_MS: i64 = 1000;
+
+impl Hover {
+    fn gear_visible(&mut self, over: bool, now_ms: i64) -> bool {
+        if over {
+            self.last_over_ms = Some(now_ms);
+        }
+        self.last_over_ms.is_some_and(|t| now_ms - t < GEAR_LINGER_MS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gear_shows_on_hover_and_lingers_about_a_second() {
+        let mut h = Hover::default();
+        assert!(!h.gear_visible(false, 0));
+        assert!(h.gear_visible(true, 100));
+        assert!(h.gear_visible(false, 1000)); // left at 100, still lingering
+        assert!(!h.gear_visible(false, 1100));
+        assert!(h.gear_visible(true, 5000)); // back again
     }
 }

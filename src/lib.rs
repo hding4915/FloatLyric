@@ -5,3 +5,4 @@ pub mod folder;
 pub mod lrc;
 pub mod lrclib;
 pub mod smtc;
+pub mod startup;
