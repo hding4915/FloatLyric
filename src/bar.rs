@@ -113,7 +113,9 @@ impl LyricBar {
 
     fn draw(&self, text: &str) -> Result<()> {
         unsafe {
-            let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
+            let dpi = GetDpiForWindow(self.hwnd) as f32;
+            self.target.SetDpi(dpi, dpi); // follows display-scaling changes while running
+            let scale = dpi / 96.0;
             let mut work = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
             let max_w = (work.right - work.left) as f32 * 0.9 / scale - 2.0 * PAD_X;
@@ -139,7 +141,13 @@ impl LyricBar {
             };
             let dc = CreateCompatibleDC(None);
             let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = DeleteDC(dc); // draw is retried every tick, so don't leak a DC per failure
+                    return Err(e);
+                }
+            };
             let old = SelectObject(dc, bitmap.into());
 
             let result = (|| {
