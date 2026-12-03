@@ -2,7 +2,7 @@
 
 use crate::core::{LyricStore, Track};
 use crate::lrc::Lyrics;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct LyricsFolder(pub PathBuf);
 
@@ -20,6 +20,43 @@ impl LyricsFolder {
             .collect();
         self.0.join(name)
     }
+
+    fn lyric_files(&self) -> impl Iterator<Item = PathBuf> {
+        std::fs::read_dir(&self.0)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lrc")))
+    }
+
+    pub fn has_lyrics(&self) -> bool {
+        self.lyric_files().next().is_some()
+    }
+
+    /// Moves every `.lrc` file into `to`. A file whose name already exists in `to` is never
+    /// overwritten: it's skipped and stays here, as does any file that fails to move.
+    pub fn move_to(&self, to: &Path) -> Moved {
+        let mut result = Moved::default();
+        if let Err(e) = std::fs::create_dir_all(to) {
+            eprintln!("{}: {e}", to.display());
+        }
+        for from in self.lyric_files() {
+            let target = to.join(from.file_name().unwrap());
+            // rename fails across drives; copy, then delete only once the copy is complete.
+            let ok = !target.exists()
+                && (std::fs::rename(&from, &target).is_ok()
+                    || (std::fs::copy(&from, &target).is_ok() && std::fs::remove_file(&from).is_ok()));
+            if ok { result.moved += 1 } else { result.skipped += 1 }
+        }
+        result
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Moved {
+    pub moved: usize,
+    pub skipped: usize,
 }
 
 impl LyricStore for LyricsFolder {
@@ -32,5 +69,40 @@ impl LyricStore for LyricsFolder {
         if let Err(e) = result {
             eprintln!("Saving lyrics for {} failed: {e}", track.title);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("floatlyric-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn move_skips_same_named_files_and_leaves_them_in_the_old_folder() {
+        let (old, new) = (LyricsFolder(temp_dir("old")), temp_dir("new").join("nested"));
+        assert!(!old.has_lyrics(), "a missing folder holds no lyrics");
+        fs::create_dir_all(&old.0).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.0.join("A - One.lrc"), "old one").unwrap();
+        fs::write(old.0.join("B - Two.lrc"), "old two").unwrap();
+        fs::write(old.0.join("notes.txt"), "not lyrics").unwrap();
+        fs::write(new.join("B - Two.lrc"), "new two").unwrap();
+        assert!(old.has_lyrics());
+
+        assert_eq!(old.move_to(&new), Moved { moved: 1, skipped: 1 });
+
+        assert_eq!(fs::read_to_string(new.join("A - One.lrc")).unwrap(), "old one");
+        assert!(!old.0.join("A - One.lrc").exists());
+        assert_eq!(fs::read_to_string(new.join("B - Two.lrc")).unwrap(), "new two", "never overwritten");
+        assert_eq!(fs::read_to_string(old.0.join("B - Two.lrc")).unwrap(), "old two", "skipped file stays");
+        assert!(old.0.join("notes.txt").exists(), "only lyrics move");
+        let _ = fs::remove_dir_all(&old.0);
+        let _ = fs::remove_dir_all(new.parent().unwrap());
     }
 }
