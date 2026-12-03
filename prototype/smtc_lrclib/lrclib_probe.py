@@ -40,6 +40,8 @@ def clean(title):
 def lang(s):
     if re.search(r"[぀-ヿ]", s):
         return "ja"
+    if re.search(r"[가-힯]", s):
+        return "ko"
     if re.search(r"[一-鿿]", s):
         return "zh"  # shortcut: kanji-only Japanese titles land here; fix by hand in the table
     return "en"
@@ -64,7 +66,7 @@ def main():
 
     print(f"\n=== LRCLIB summary ({len(songs)} songs) ===")
     print(f"{'lang':5} {'synced':>7} {'plain':>6} {'none':>5} {'total':>6}")
-    for lg in ("zh", "ja", "en", "all"):
+    for lg in ("zh", "ja", "ko", "en", "all"):
         c = {r: sum(v for (l, rr), v in tally.items() if rr == r and (lg == "all" or l == lg)) for r in ("synced", "plain", "none")}
         n = sum(c.values())
         if n:

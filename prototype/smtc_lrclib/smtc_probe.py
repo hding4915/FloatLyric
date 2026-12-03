@@ -60,6 +60,8 @@ async def main():
     print("waiting for Spotify... (Ctrl+C to stop)")
     while True:
         await asyncio.sleep(0.05)
+        if (HERE / "STOP").exists():  # drive.py run finished
+            return
         sess = next((x for x in mgr.get_sessions() if "spotify" in x.source_app_user_model_id.lower()), None)
         if not sess:
             print("\rno Spotify SMTC session" + " " * 60, end="")
@@ -103,8 +105,17 @@ async def main():
               f"reported {pos:6.1f}s | interpolated {interp:6.2f}s | {'PLAY ' if playing else 'PAUSE'}   ", end="")
 
 
+async def run():
+    # optional argv[1]: stop after N seconds (for unattended runs driven by drive.py)
+    try:
+        await asyncio.wait_for(main(), float(sys.argv[1]) if len(sys.argv) > 1 else None)
+    except asyncio.TimeoutError:
+        pass
+
+
 try:
-    asyncio.run(main())
+    asyncio.run(run())
+    summary()
 except KeyboardInterrupt:
     summary()
     sys.exit(0)

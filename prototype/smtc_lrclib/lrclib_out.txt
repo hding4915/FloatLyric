@@ -1,0 +1,33 @@
+none   zh 塵外客 - Wuthering Waves [256.0s]
+synced en Bad Habits - Ed Sheeran [230.7s]
+synced en GODS - League of Legends [220.9s]
+synced en How You Like That - BLACKPINK [181.0s]
+synced en This Love - Camila Cabello [220.1s]
+synced zh 希望有羽毛和翅膀 - 知更鳥 [230.0s]
+synced en Good Parts (when the quality is bad but I am) - LE SSERAFIM [156.4s]
+synced en Nothing - KISS OF LIFE [211.5s]
+synced en You Give Love A Bad Name - Bon Jovi [222.7s]
+synced en Super Shy - NewJeans [154.7s]
+synced en All Too Well (10 Minute Version) (Taylor's Version) (From The Vault) - Taylor Swift [613.0s]
+synced en INVU - TAEYEON [205.0s]
+synced en Take Me Back to London (feat. Stormzy) - Ed Sheeran [189.7s]
+synced en TruE - HOYO-MiX [187.5s]
+synced en Ready For Love - BLACKPINK [184.7s]
+synced en ANTIFRAGILE - LE SSERAFIM [184.4s]
+synced en Heading Home - Alan Walker [187.1s]
+synced en Wanted Dead Or Alive - Bon Jovi [308.7s]
+none   en Lily Grace(Original Game Soundtrack) - Wuthering Waves [291.4s]
+synced en Typa Girl - BLACKPINK [179.2s]
+synced en Sugarcoat (NATTY Solo) - KISS OF LIFE [179.9s]
+synced en Livin' On A Prayer - Bon Jovi [249.3s]
+synced en Ice Cream (with Selena Gomez) - BLACKPINK [175.8s]
+synced en STAY - BLACKPINK [230.3s]
+synced en Stars Align - Sān-Z [230.8s]
+synced en Nobody Knows - KISS OF LIFE [196.0s]
+
+=== LRCLIB summary (26 songs) ===
+lang   synced  plain  none  total
+zh          1      0     1      2   synced rate 50%
+en         23      0     1     24   synced rate 96%
+all        24      0     2     26   synced rate 92%
+hits only after cleaning the title: 0
