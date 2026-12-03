@@ -9,6 +9,10 @@
 use crate::config::{self, Config, Hotkeys, Position};
 use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -82,6 +86,7 @@ pub enum Input {
     OpenMenu,
     // Menu items. Show/hide and lock/unlock reuse the hotkey inputs above.
     OpenConfig,
+    ChangeLyricsFolder,
     StartWithWindows,
     Quit,
 }
@@ -256,6 +261,7 @@ impl LyricBar {
         const OPEN_CONFIG: usize = 3;
         const START_WITH_WINDOWS: usize = 4;
         const QUIT: usize = 5;
+        const LYRICS_FOLDER: usize = 6;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -263,6 +269,7 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
+            let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
             let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
@@ -277,6 +284,7 @@ impl LyricBar {
                 SHOW_HIDE => Input::ShowHideHotkey,
                 LOCKED => Input::LockUnlockHotkey,
                 OPEN_CONFIG => Input::OpenConfig,
+                LYRICS_FOLDER => Input::ChangeLyricsFolder,
                 START_WITH_WINDOWS => Input::StartWithWindows,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
@@ -395,6 +403,40 @@ pub fn open_file(path: &std::path::Path) {
             ShellExecuteW(None, w!("open"), w!("notepad.exe"), file, None, SW_SHOWNORMAL);
         }
     }
+}
+
+/// The Windows folder picker, starting in `start`. `None` when cancelled.
+pub fn pick_folder(start: &Path) -> Option<PathBuf> {
+    unsafe {
+        // Fails harmlessly when this thread is already initialized.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let _ = dialog.SetTitle(w!("FloatLyric: choose the lyrics folder"));
+        let wide: Vec<u16> = start.as_os_str().encode_wide().chain([0]).collect();
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) {
+            let _ = dialog.SetFolder(&item);
+        }
+        dialog.Show(None).ok()?; // Err when cancelled
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let chosen = PathBuf::from(path.to_string().ok()?);
+        CoTaskMemFree(Some(path.0 as *const _));
+        Some(chosen)
+    }
+}
+
+/// A Yes/No message box; true on Yes.
+pub fn ask(text: &str) -> bool {
+    message(text, MB_YESNO | MB_ICONQUESTION) == IDYES
+}
+
+pub fn tell(text: &str) {
+    message(text, MB_OK | MB_ICONINFORMATION);
+}
+
+fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("FloatLyric"), style | MB_TOPMOST) }
 }
 
 fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
