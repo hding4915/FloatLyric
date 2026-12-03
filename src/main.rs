@@ -1,8 +1,10 @@
 //! FloatLyric: feeds Spotify's Now Playing and lyrics through the core and draws the Lyric Bar.
 
+use floatlyric::bar::{self, Input, LyricBar};
+use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
-use floatlyric::bar::{self, LyricBar};
 use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, smtc::Smtc};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,20 +15,107 @@ fn now_ms() -> i64 {
 
 fn main() -> windows::core::Result<()> {
     let folder = LyricsFolder::default_location().expect("APPDATA is not set");
-    run(Smtc::new()?, Arc::new((folder, Lrclib)), LyricBar::new()?);
+    let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
+    let lyric_bar = LyricBar::new(&config.config)?;
+    run(Smtc::new()?, Arc::new((folder, Lrclib)), lyric_bar, config);
     Ok(())
 }
 
-fn run<S, L>(media: impl MediaSource, lyrics: Arc<(S, L)>, lyric_bar: LyricBar)
+/// `config.toml`, applied on save: the main loop polls its modified time.
+struct ConfigFile {
+    path: PathBuf,
+    config: Config,
+    modified: Option<SystemTime>,
+    /// False while the file on disk doesn't parse, so writing back can't overwrite the user's edit.
+    writable: bool,
+}
+
+impl ConfigFile {
+    fn open(path: PathBuf) -> Self {
+        let mut file = Self { path, config: Config::default(), modified: None, writable: true };
+        if file.path.exists() {
+            file.reload();
+        } else {
+            file.save(); // a file to edit, with every key at its default
+        }
+        file
+    }
+
+    fn modified(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.path).and_then(|m| m.modified()).ok()
+    }
+
+    /// True when the file changed on disk and parsed; an invalid file keeps the current config.
+    fn reload(&mut self) -> bool {
+        self.modified = self.modified();
+        let parsed = std::fs::read_to_string(&self.path).map_err(|e| e.to_string()).and_then(|t| Config::parse(&t));
+        self.writable = parsed.is_ok();
+        match parsed {
+            Ok(c) => self.config = c,
+            Err(e) => eprintln!("{}: {e} (keeping the previous settings)", self.path.display()),
+        }
+        self.writable
+    }
+
+    fn changed_on_disk(&mut self) -> bool {
+        self.modified() != self.modified && self.reload()
+    }
+
+    // shortcut: rewrites the whole file, dropping the user's comments; use toml_edit if that bites.
+    fn save(&mut self) {
+        if !self.writable {
+            return;
+        }
+        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&self.path, self.config.to_toml()));
+        match written {
+            Ok(()) => self.modified = self.modified(),
+            Err(e) => eprintln!("{}: not saved: {e}", self.path.display()),
+        }
+    }
+}
+
+fn run<S, L>(media: impl MediaSource, lyrics: Arc<(S, L)>, mut lyric_bar: LyricBar, mut config: ConfigFile)
 where
     S: LyricStore + Send + Sync + 'static,
     L: LyricSource + Send + Sync + 'static,
 {
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
-    let mut shown: Option<Option<String>> = None; // None until the first display is drawn
+    core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
+    lyric_bar.register_hotkeys(&config.config.hotkeys);
+    let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
-        bar::pump_messages();
+        let mut restyle = config.changed_on_disk();
+        for input in bar::pump_messages() {
+            match input {
+                Input::ShowHideHotkey => {
+                    core.handle(Event::ToggleShown);
+                }
+                Input::LockUnlockHotkey => {
+                    lyric_bar.set_locked(!lyric_bar.locked());
+                    shown = None; // redraw the Unlocked outline
+                }
+                Input::Moved(p) => {
+                    config.config.position = Some(p);
+                    config.save();
+                    restyle = true;
+                }
+                Input::Wheel(notches) => {
+                    config.config.font_size = config.config.wheel_font_size(notches);
+                    config.save();
+                    restyle = true;
+                }
+            }
+        }
+        if restyle {
+            core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
+            lyric_bar.register_hotkeys(&config.config.hotkeys);
+            if let Err(e) = lyric_bar.apply(&config.config) {
+                eprintln!("Lyric Bar style not applied: {e}");
+            }
+            shown = None;
+        }
+
         let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
         for event in events {
             for Effect::FetchLyrics(track) in core.handle(event) {
