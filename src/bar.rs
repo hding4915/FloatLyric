@@ -263,6 +263,8 @@ impl LyricBar {
             let over = ok && PtInRect(&RECT { right: gear.right, ..bar }, cursor).as_bool();
             if self.hover.gear_visible(over, now_ms) && shown {
                 let _ = SetWindowPos(self.gear, Some(HWND_TOPMOST), gear.left, gear.top, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                // paint now; waiting for the next pump shows the old-size gear for a tick
+                let _ = windows::Win32::Graphics::Gdi::UpdateWindow(self.gear);
             } else {
                 let _ = ShowWindow(self.gear, SW_HIDE);
             }
