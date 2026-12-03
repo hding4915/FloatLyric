@@ -292,6 +292,7 @@ impl Core {
             None => (None, None),
         };
         self.current = lyrics;
+        self.taps = None; // taps index the old lines; new lyrics end Tap Sync
     }
 
     /// Shows and saves the candidate after the current lyrics, wrapping round; nothing if there's no other.
@@ -657,6 +658,18 @@ four
         core.handle(playing("Other", 0, 8_000)); // a track change leaves Tap Sync too
         core.handle(lyrics("Other"));
         assert_eq!(core.display(9_500).as_deref(), Some("Other one"));
+    }
+
+    #[test]
+    fn new_lyrics_during_tap_sync_leave_it_instead_of_panicking() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        core.handle(Event::TapSync);
+        core.handle(Event::TapNext(1_000));
+        core.handle(plain("Song", "only")); // e.g. a Lyric Extractor or next-candidate result with fewer lines
+        assert_eq!(core.display(2_000).as_deref(), Some("only"));
+        assert_eq!(core.handle(Event::TapNext(3_000)), vec![], "Tap Sync was left");
     }
 
     #[test]
