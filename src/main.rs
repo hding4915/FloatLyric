@@ -1,8 +1,8 @@
 //! FloatLyric: feeds Spotify's Now Playing and lyrics through the core and draws the Lyric Bar.
 
-use floatlyric::core::{Core, Effect, Event, LyricSource, MediaSource};
+use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
 use floatlyric::bar::{self, LyricBar};
-use floatlyric::{lrclib::Lrclib, smtc::Smtc};
+use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,11 +12,16 @@ fn now_ms() -> i64 {
 }
 
 fn main() -> windows::core::Result<()> {
-    run(Smtc::new()?, Arc::new(Lrclib), LyricBar::new()?);
+    let folder = LyricsFolder::default_location().expect("APPDATA is not set");
+    run(Smtc::new()?, Arc::new((folder, Lrclib)), LyricBar::new()?);
     Ok(())
 }
 
-fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'static>, lyric_bar: LyricBar) {
+fn run<S, L>(media: impl MediaSource, lyrics: Arc<(S, L)>, lyric_bar: LyricBar)
+where
+    S: LyricStore + Send + Sync + 'static,
+    L: LyricSource + Send + Sync + 'static,
+{
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn
@@ -27,7 +32,11 @@ fn run(media: impl MediaSource, lyrics: Arc<impl LyricSource + Send + Sync + 'st
             for Effect::FetchLyrics(track) in core.handle(event) {
                 let (tx, lyrics) = (tx.clone(), lyrics.clone());
                 std::thread::spawn(move || {
-                    let found = lyrics.fetch(&track);
+                    // Plain Lyrics stay cached for later tickets; the bar only uses Synced Lyrics for now.
+                    let found = match core::lookup(&track, &lyrics.0, &lyrics.1) {
+                        Some(Lyrics::Synced(lines)) => Some(lines),
+                        _ => None,
+                    };
                     let _ = tx.send(Event::LyricsResolved(track, found));
                 });
             }
