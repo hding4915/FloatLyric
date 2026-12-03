@@ -1,9 +1,11 @@
 //! FloatLyric: feeds Spotify's Now Playing and lyrics through the core and draws the Lyric Bar.
+// Release has no console window; quit from the Menu. Debug keeps it for eprintln! output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
-use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc};
+use floatlyric::{folder::LyricsFolder, lrc::Lyrics, lrclib::Lrclib, smtc::Smtc, startup};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -105,8 +107,17 @@ where
                     config.save();
                     restyle = true;
                 }
+                Input::OpenMenu => lyric_bar.open_menu(),
+                Input::OpenConfig => bar::open_file(&config.path),
+                Input::StartWithWindows => {
+                    if let Err(e) = startup::set(!startup::enabled()) {
+                        eprintln!("Start with Windows not changed: {e}");
+                    }
+                }
+                Input::Quit => return,
             }
         }
+        lyric_bar.track_hover(now_ms());
         if restyle {
             core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
             lyric_bar.register_hotkeys(&config.config.hotkeys);
