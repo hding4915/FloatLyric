@@ -88,11 +88,13 @@ where
     let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
+        let mut events = vec![];
         for input in bar::pump_messages() {
             match input {
                 Input::ShowHideHotkey => {
                     core.handle(Event::ToggleShown);
                 }
+                Input::NextCandidateHotkey => events.push(Event::NextCandidate),
                 Input::LockUnlockHotkey => {
                     lyric_bar.set_locked(!lyric_bar.locked());
                     shown = None; // redraw the Unlocked outline
@@ -127,14 +129,26 @@ where
             shown = None;
         }
 
-        let events: Vec<Event> = rx.try_iter().chain([Event::NowPlaying(media.now_playing())]).collect();
+        events.extend(rx.try_iter());
+        events.push(Event::NowPlaying(media.now_playing()));
         for event in events {
-            for Effect::FetchLyrics(track) in core.handle(event) {
+            for effect in core.handle(event) {
                 let (tx, lyrics) = (tx.clone(), lyrics.clone());
-                std::thread::spawn(move || {
-                    let found = core::lookup(&track, &lyrics.0, &lyrics.1);
-                    let _ = tx.send(Event::LyricsResolved(track, found));
-                });
+                match effect {
+                    Effect::FetchLyrics(track) => {
+                        std::thread::spawn(move || {
+                            let found = core::lookup(&track, &lyrics.0, &lyrics.1);
+                            let _ = tx.send(Event::LyricsResolved(track, found));
+                        });
+                    }
+                    Effect::FetchCandidates(track) => {
+                        std::thread::spawn(move || {
+                            let found = core::candidates(&track, &lyrics.1);
+                            let _ = tx.send(Event::CandidatesResolved(track, found));
+                        });
+                    }
+                    Effect::SaveLyrics(track, l) => lyrics.0.save(&track, &l),
+                }
             }
         }
         let now = core.display(now_ms());

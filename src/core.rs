@@ -38,11 +38,19 @@ pub enum Event {
     HideWhenPaused(bool),
     /// The show/hide hotkey.
     ToggleShown,
+    /// The next-candidate hotkey or Menu item: the current lyrics are the wrong song.
+    NextCandidate,
+    /// Every LRCLIB match for the track, from `candidates`.
+    CandidatesResolved(Track, Vec<Lyrics>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     FetchLyrics(Track),
+    /// Run `candidates` and send `Event::CandidatesResolved`.
+    FetchCandidates(Track),
+    /// Overwrite the track's Local Lyrics.
+    SaveLyrics(Track, Lyrics),
 }
 
 /// Port: where Now Playing comes from (SMTC, filtered to Spotify).
@@ -78,32 +86,52 @@ pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource)
     if let Some(local) = store.load(track) {
         return Some(local);
     }
-    let cleaned = clean_title(&track.title);
-    let mut searches = vec![(track.title.as_str(), Some(track.artist.as_str()))];
-    if cleaned != track.title {
-        searches.push((cleaned, Some(&track.artist)));
-    }
-    searches.push((cleaned, None));
-
     let mut plain = None;
-    for (title, artist) in searches {
-        let candidates = source.search(title, artist).into_iter().filter(|c| {
-            (c.duration_ms - track.duration_ms).abs() <= 2_000 && (artist.is_some() || c.track_name == title)
-        });
-        for c in candidates {
-            match c.lyrics {
-                Lyrics::Synced(_) => {
-                    store.save(track, &c.lyrics);
-                    return Some(c.lyrics);
-                }
-                Lyrics::Plain(_) => plain = plain.or(Some(c.lyrics)),
+    for lyrics in matches(track, source) {
+        match lyrics {
+            Lyrics::Synced(_) => {
+                store.save(track, &lyrics);
+                return Some(lyrics);
             }
+            Lyrics::Plain(_) => plain = plain.or(Some(lyrics)),
         }
     }
     if let Some(p) = &plain {
         store.save(track, p);
     }
     plain
+}
+
+/// Every LRCLIB match `lookup` would accept, best first (Synced before Plain), without duplicates.
+/// Runs all the searches, so only call it when the user asks for the next candidate.
+pub fn candidates(track: &Track, source: &impl LyricSource) -> Vec<Lyrics> {
+    let (mut found, plain): (Vec<_>, Vec<_>) = matches(track, source).partition(|l| matches!(l, Lyrics::Synced(_)));
+    found.extend(plain);
+    let mut unique = Vec::new();
+    for l in found {
+        if !unique.contains(&l) {
+            unique.push(l);
+        }
+    }
+    unique
+}
+
+/// The searches of the lookup order, run lazily, yielding lyrics whose duration (and, for the
+/// title-only search, exact title) match.
+fn matches<'a>(track: &'a Track, source: &'a impl LyricSource) -> impl Iterator<Item = Lyrics> + 'a {
+    let cleaned = clean_title(&track.title);
+    let mut searches = vec![(track.title.as_str(), Some(track.artist.as_str()))];
+    if cleaned != track.title {
+        searches.push((cleaned, Some(&track.artist)));
+    }
+    searches.push((cleaned, None));
+    searches.into_iter().flat_map(move |(title, artist)| {
+        source
+            .search(title, artist)
+            .into_iter()
+            .filter(move |c| (c.duration_ms - track.duration_ms).abs() <= 2_000 && (artist.is_some() || c.track_name == title))
+            .map(|c| c.lyrics)
+    })
 }
 
 /// The title without version decorations: everything from the first " - " ("- Remastered 2011",
@@ -132,6 +160,10 @@ pub struct Core {
     now_playing: Option<NowPlaying>,
     /// Lines of the current track (Plain Lyrics with Estimated Timing); `None` while looking up or when none were found.
     lyrics: Option<Vec<Line>>,
+    /// The lyrics `lyrics` came from.
+    current: Option<Lyrics>,
+    /// Next-candidate cycle for the current track: `Some(empty)` while the search runs.
+    candidates: Option<Vec<Lyrics>>,
     hide_when_paused: bool,
     /// Hidden by the user with the show/hide hotkey.
     user_hidden: bool,
@@ -144,7 +176,8 @@ impl Core {
                 let changed = np.as_ref().map(|n| &n.track) != self.now_playing.as_ref().map(|n| &n.track);
                 self.now_playing = np;
                 if changed {
-                    self.lyrics = None;
+                    self.set_lyrics(None);
+                    self.candidates = None;
                 }
                 match &self.now_playing {
                     Some(n) if changed => vec![Effect::FetchLyrics(n.track.clone())],
@@ -152,13 +185,29 @@ impl Core {
                 }
             }
             Event::LyricsResolved(track, lyrics) => {
-                if self.now_playing.as_ref().is_some_and(|n| n.track == track) {
-                    self.lyrics = lyrics.map(|l| match l {
-                        Lyrics::Synced(lines) => lines,
-                        Lyrics::Plain(text) => estimated_timing(&text, track.duration_ms),
-                    });
+                if self.playing(&track) {
+                    self.set_lyrics(lyrics);
                 }
                 vec![]
+            }
+            Event::NextCandidate => match (&self.now_playing, &self.candidates) {
+                (Some(n), None) => {
+                    self.candidates = Some(vec![]);
+                    vec![Effect::FetchCandidates(n.track.clone())]
+                }
+                (Some(_), Some(_)) => self.next_candidate(),
+                (None, _) => vec![],
+            },
+            Event::CandidatesResolved(track, mut found) => {
+                if !self.playing(&track) {
+                    return vec![];
+                }
+                // The user's own (imported or tap-synced) lyrics stay in the cycle, so wrapping round restores them.
+                if let Some(c) = self.current.as_ref().filter(|c| !found.contains(c)) {
+                    found.insert(0, c.clone());
+                }
+                self.candidates = (!found.is_empty()).then_some(found);
+                self.next_candidate()
             }
             Event::HideWhenPaused(on) => {
                 self.hide_when_paused = on;
@@ -169,6 +218,31 @@ impl Core {
                 vec![]
             }
         }
+    }
+
+    fn playing(&self, track: &Track) -> bool {
+        self.now_playing.as_ref().is_some_and(|n| &n.track == track)
+    }
+
+    fn set_lyrics(&mut self, lyrics: Option<Lyrics>) {
+        let duration_ms = self.now_playing.as_ref().map_or(0, |n| n.track.duration_ms);
+        self.lyrics = lyrics.clone().map(|l| match l {
+            Lyrics::Synced(lines) => lines,
+            Lyrics::Plain(text) => estimated_timing(&text, duration_ms),
+        });
+        self.current = lyrics;
+    }
+
+    /// Shows and saves the candidate after the current lyrics, wrapping round; nothing if there's no other.
+    fn next_candidate(&mut self) -> Vec<Effect> {
+        let (Some(n), Some(list)) = (&self.now_playing, &self.candidates) else { return vec![] };
+        let at = list.iter().position(|l| Some(l) == self.current.as_ref());
+        let Some(next) = list.get(at.map_or(0, |i| (i + 1) % list.len())).filter(|l| Some(*l) != self.current.as_ref()).cloned() else {
+            return vec![];
+        };
+        let track = n.track.clone();
+        self.set_lyrics(Some(next.clone()));
+        vec![Effect::SaveLyrics(track, next)]
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
@@ -331,6 +405,79 @@ four
         assert_eq!(core.display(199_000).as_deref(), Some("only line"));
     }
 
+    fn synced(text: &str) -> Lyrics {
+        Lyrics::Synced(vec![Line { time_ms: 0, text: text.into() }])
+    }
+
+    #[test]
+    fn next_candidate_cycles_through_lrclib_matches_saving_each_and_wraps_to_the_original() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Some(synced("first match"))));
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::FetchCandidates(track("Song"))]);
+        assert_eq!(core.handle(Event::NextCandidate), vec![], "no second search while one is running");
+
+        // The current lyrics are among the matches; cycling starts after them.
+        let found = vec![synced("first match"), synced("second match"), Lyrics::Plain("third match".into())];
+        assert_eq!(
+            core.handle(Event::CandidatesResolved(track("Song"), found)),
+            vec![Effect::SaveLyrics(track("Song"), synced("second match"))]
+        );
+        assert_eq!(core.display(1_000).as_deref(), Some("second match"));
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), Lyrics::Plain("third match".into()))]);
+        assert_eq!(core.display(1_000).as_deref(), Some("third match"));
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), synced("first match"))]);
+        assert_eq!(core.display(1_000).as_deref(), Some("first match"));
+    }
+
+    #[test]
+    fn next_candidate_on_local_lyrics_keeps_them_in_the_cycle() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Some(synced("tap-synced by me"))));
+        core.handle(Event::NextCandidate);
+        core.handle(Event::CandidatesResolved(track("Song"), vec![synced("online")]));
+        assert_eq!(core.display(1_000).as_deref(), Some("online"));
+        // Wrapping round restores (and re-saves) the user's own lyrics.
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), synced("tap-synced by me"))]);
+        assert_eq!(core.display(1_000).as_deref(), Some("tap-synced by me"));
+    }
+
+    #[test]
+    fn next_candidate_with_nothing_else_found_changes_nothing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Some(synced("only one"))));
+        core.handle(Event::NextCandidate);
+        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![synced("only one")])), vec![]);
+        assert_eq!(core.handle(Event::NextCandidate), vec![]);
+        assert_eq!(core.display(1_000).as_deref(), Some("only one"));
+    }
+
+    #[test]
+    fn next_candidate_works_when_the_lookup_found_nothing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), None));
+        core.handle(Event::NextCandidate);
+        assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![synced("a")])), vec![Effect::SaveLyrics(track("Song"), synced("a"))]);
+        assert_eq!(core.display(1_000).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn next_candidate_is_dropped_on_track_change() {
+        let mut core = Core::default();
+        assert_eq!(core.handle(Event::NextCandidate), vec![], "nothing playing");
+        core.handle(playing("A", 0, 0));
+        core.handle(Event::LyricsResolved(track("A"), Some(synced("a1"))));
+        core.handle(Event::NextCandidate);
+        core.handle(playing("B", 0, 1_000));
+        core.handle(Event::LyricsResolved(track("B"), Some(synced("b1"))));
+        assert_eq!(core.handle(Event::CandidatesResolved(track("A"), vec![synced("a2")])), vec![], "stale search for A");
+        assert_eq!(core.display(1_000).as_deref(), Some("b1"));
+        assert_eq!(core.handle(Event::NextCandidate), vec![Effect::FetchCandidates(track("B"))]);
+    }
+
     #[test]
     fn hidden_when_spotify_session_goes_away() {
         let mut core = Core::default();
@@ -479,6 +626,22 @@ mod lookup_tests {
             ..Default::default()
         };
         assert_eq!(lookup(&track("Song"), &FakeStore::default(), &synced_later), Some(synced("timed")));
+    }
+
+    #[test]
+    fn candidates_are_every_match_synced_first_without_duplicates_and_save_nothing() {
+        let lrclib = FakeLrclib {
+            answers: vec![
+                (("Song", Some("Artist")), vec![
+                    candidate("Song", 200_000, Lyrics::Plain("words".into())),
+                    candidate("Song", 200_000, synced("one")),
+                    candidate("Song", 260_000, synced("other version")),
+                ]),
+                (("Song", None), vec![candidate("Song", 200_000, synced("one")), candidate("Song", 199_000, synced("two"))]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(candidates(&track("Song"), &lrclib), vec![synced("one"), synced("two"), Lyrics::Plain("words".into())]);
     }
 
     #[test]

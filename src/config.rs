@@ -32,6 +32,7 @@ pub struct Position {
 pub struct Hotkeys {
     pub show_hide: String,
     pub lock_unlock: String,
+    pub next_candidate: String,
 }
 
 impl Default for Config {
@@ -50,7 +51,7 @@ impl Default for Config {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { show_hide: "Ctrl+Alt+H".into(), lock_unlock: "Ctrl+Alt+L".into() }
+        Self { show_hide: "Ctrl+Alt+H".into(), lock_unlock: "Ctrl+Alt+L".into(), next_candidate: "Ctrl+Alt+N".into() }
     }
 }
 
@@ -74,6 +75,7 @@ impl Config {
         c.rgb()?;
         parse_hotkey(&c.hotkeys.show_hide)?;
         parse_hotkey(&c.hotkeys.lock_unlock)?;
+        parse_hotkey(&c.hotkeys.next_candidate)?;
         Ok(c)
     }
 
