@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
     MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, CS_HREDRAW, CS_VREDRAW,
 };
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
@@ -140,6 +140,7 @@ impl LyricBar {
             )?;
             let gear_class = w!("FloatLyricGear");
             RegisterClassW(&WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW, // repaint the whole gear when the font size resizes it
                 lpfnWndProc: Some(gear_proc),
                 hInstance: instance.into(),
                 lpszClassName: gear_class,

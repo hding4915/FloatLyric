@@ -16,6 +16,11 @@ fn now_ms() -> i64 {
 }
 
 fn main() -> windows::core::Result<()> {
+    // One instance only: a second one would double the hotkeys, tray icon and gear.
+    let _single = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("FloatLyric.SingleInstance"))? };
+    if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
     run(Smtc::new()?, Lrclib, lyric_bar, config);
