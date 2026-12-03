@@ -34,6 +34,10 @@ pub enum Event {
     NowPlaying(Option<NowPlaying>),
     /// `None`: no Synced Lyrics found for this track.
     LyricsResolved(Track, Option<Vec<Line>>),
+    /// The `hide_when_paused` setting from config.toml.
+    HideWhenPaused(bool),
+    /// The show/hide hotkey.
+    ToggleShown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +125,9 @@ pub struct Core {
     now_playing: Option<NowPlaying>,
     /// Synced Lyrics of the current track; `None` while looking up or when none were found.
     lyrics: Option<Vec<Line>>,
+    hide_when_paused: bool,
+    /// Hidden by the user with the show/hide hotkey.
+    user_hidden: bool,
 }
 
 impl Core {
@@ -143,12 +150,20 @@ impl Core {
                 }
                 vec![]
             }
+            Event::HideWhenPaused(on) => {
+                self.hide_when_paused = on;
+                vec![]
+            }
+            Event::ToggleShown => {
+                self.user_hidden = !self.user_hidden;
+                vec![]
+            }
         }
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<String> {
-        let n = self.now_playing.as_ref()?;
+        let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
         let position = n.position_at(now_ms);
         let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
         Some(match line {
@@ -228,6 +243,35 @@ mod tests {
         assert_eq!(core.display(60_000).as_deref(), Some("Song one"));
         core.handle(playing("Song", 4_000, 70_000)); // resume
         assert_eq!(core.display(71_000).as_deref(), Some("Song two"));
+    }
+
+    #[test]
+    fn hide_when_paused_hides_while_paused_and_shows_again_on_resume() {
+        let mut core = Core::default();
+        core.handle(Event::HideWhenPaused(true));
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        assert_eq!(core.display(2_000).as_deref(), Some("Song one"));
+        let paused = NowPlaying { track: track("Song"), position_ms: 4_000, updated_at_ms: 4_000, playing: false };
+        core.handle(Event::NowPlaying(Some(paused)));
+        assert_eq!(core.display(5_000), None);
+        core.handle(Event::HideWhenPaused(false)); // turned off in config.toml while paused
+        assert_eq!(core.display(5_000).as_deref(), Some("Song one"));
+        core.handle(Event::HideWhenPaused(true));
+        core.handle(playing("Song", 4_000, 6_000)); // resume
+        assert_eq!(core.display(7_000).as_deref(), Some("Song two"));
+    }
+
+    #[test]
+    fn toggle_shown_hides_and_shows_whatever_is_playing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::ToggleShown);
+        assert_eq!(core.display(1_000), None);
+        core.handle(playing("Other", 0, 2_000)); // stays hidden across track changes
+        assert_eq!(core.display(2_000), None);
+        core.handle(Event::ToggleShown);
+        assert_eq!(core.display(2_000).as_deref(), Some("Other – Artist"));
     }
 
     #[test]
