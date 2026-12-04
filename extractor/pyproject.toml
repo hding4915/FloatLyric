@@ -1,0 +1,27 @@
+[project]
+name = "extractor"
+version = "0.1.0"
+description = "FloatLyric's Lyric Extractor: force-aligns Plain Lyrics to a track's official YouTube audio."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2",  # torch warns on stderr without it
+    "torch>=2.7",
+    "yt-dlp[default]>=2025.12.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"
+
+# Installed into the venv so extractor.cmd works from any working directory.
+[tool.uv.build-backend]
+module-root = ""
+
+# Blackwell (RTX 50xx) needs a CUDA 12.8+ build.
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
