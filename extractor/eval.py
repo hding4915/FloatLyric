@@ -23,7 +23,7 @@ WITHIN_SECONDS = 0.5
 _TIME_TAG = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 _OFFSET_TAG = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 
-DurationLookup = Callable[[str, str, int], int]
+DurationLookup = Callable[[str, str, int, float], int]
 ExtractorRunner = Callable[[str, str, int, Path, Path], None]
 
 
@@ -109,21 +109,26 @@ def _lrclib_search(params: dict[str, str]) -> list[dict]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def lrclib_duration(artist: str, title: str, expected_lines: int) -> int:
-    """Look up the track's whole-second duration on LRCLIB, preferring a hit with the same line count."""
-    hits = _lrclib_search({"artist_name": artist, "track_name": title})
-    with_duration = [h for h in hits if isinstance(h.get("duration"), (int, float))]
-    for hit in with_duration:
+def _pick_duration(hits: Sequence[dict], expected_lines: int, min_duration: float, *, require_exact: bool = False) -> int | None:
+    valid = [h for h in hits if isinstance(h.get("duration"), (int, float)) and h["duration"] >= min_duration]
+    for hit in valid:
         synced = hit.get("syncedLyrics")
         if isinstance(synced, str) and len(parse_lrc(synced)) == expected_lines:
             return int(hit["duration"])
-    if with_duration:
-        return int(with_duration[0]["duration"])
+    if not require_exact and valid:
+        return int(valid[0]["duration"])
+    return None
+
+
+def lrclib_duration(artist: str, title: str, expected_lines: int, min_duration: float = 0.0) -> int:
+    """Look up the track's whole-second duration on LRCLIB, ignoring entries shorter than the last lyric line."""
+    duration = _pick_duration(_lrclib_search({"artist_name": artist, "track_name": title}), expected_lines, min_duration)
+    if duration is not None:
+        return duration
     # Artist spelling can differ between Spotify and LRCLIB (e.g. Yuika vs 『ユイカ』); require exact line count.
-    for hit in _lrclib_search({"track_name": title}):
-        synced = hit.get("syncedLyrics")
-        if isinstance(hit.get("duration"), (int, float)) and isinstance(synced, str) and len(parse_lrc(synced)) == expected_lines:
-            return int(hit["duration"])
+    duration = _pick_duration(_lrclib_search({"track_name": title}), expected_lines, min_duration, require_exact=True)
+    if duration is not None:
+        return duration
     raise RuntimeError(f"No LRCLIB duration for {artist} - {title}")
 
 
@@ -149,7 +154,7 @@ def evaluate_file(
         raise ValueError(f"No timed lines in {lrc_path.name}")
     gt_times = [t for t, _ in gt]
     gt_lines = [line for _, line in gt]
-    duration = lookup_duration(artist, title, len(gt_lines))
+    duration = lookup_duration(artist, title, len(gt_lines), gt_times[-1])
     with tempfile.TemporaryDirectory(prefix="floatlyric-eval-") as tmp:
         plain = Path(tmp) / "plain.txt"
         out = Path(tmp) / "out.lrc"

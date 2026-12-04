@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval import aggregate_errors, evaluate_file, format_report, parse_lrc, score_times
+from eval import _pick_duration, aggregate_errors, evaluate_file, format_report, parse_lrc, score_times
 
 
 class ParseLrcTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class EvaluateFileTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            result = evaluate_file(lrc, lookup_duration=lambda _a, _t, _n: 308, run_extractor=fake_run)
+            result = evaluate_file(lrc, lookup_duration=lambda _a, _t, _n, _m: 308, run_extractor=fake_run)
             self.assertEqual(seen["args"], ("Bon Jovi", "Wanted Dead Or Alive", 308))
             self.assertEqual(seen["plain"], "It's all the same\nOnly the names will change\n")
             self.assertEqual(result.language, "en")
@@ -75,6 +75,13 @@ class EvaluateFileTests(unittest.TestCase):
             report = format_report([result])
             self.assertIn("Bon Jovi - Wanted Dead Or Alive", report)
             self.assertIn("Overall", report)
+
+    def test_pick_duration_ignores_lrclib_hits_shorter_than_last_line(self):
+        hits = [
+            {"duration": 181.0, "syncedLyrics": "[00:01.00]a\n[03:39.00]b\n"},
+            {"duration": 230.8, "syncedLyrics": "[00:01.00]a\n[03:39.00]b\n"},
+        ]
+        self.assertEqual(_pick_duration(hits, expected_lines=2, min_duration=219.0), 230)
 
 
 if __name__ == "__main__":
