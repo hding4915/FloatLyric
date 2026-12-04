@@ -65,6 +65,7 @@ const BOX_RGB: [f32; 3] = [18.0 / 255.0, 18.0 / 255.0, 22.0 / 255.0];
 const GEAR_SIZE: f32 = 30.0;
 const GEAR_GAP: f32 = 8.0; // between the box and the gear
 const CHIP_TEXT: &str = "已解鎖・拖曳移動／拉兩側調整寬度";
+const SHADOW_STEPS: u32 = 7; // stacked rings standing in for a blurred shadow
 
 pub struct LyricBar {
     hwnd: HWND,
@@ -81,6 +82,8 @@ pub struct LyricBar {
     locked: bool,
     gear: HWND,
     hover: Hover,
+    /// Where the gear was last drawn (x, y, size); `None` forces a redraw.
+    gear_drawn: Option<(i32, i32, i32)>,
     /// The box's screen rect as last drawn; the gear hangs off its right edge.
     box_rect: Cell<RECT>,
 }
@@ -241,6 +244,7 @@ impl LyricBar {
                 locked: true,
                 gear,
                 hover: Hover::default(),
+                gear_drawn: None,
             })
         }
     }
@@ -250,6 +254,7 @@ impl LyricBar {
         self.format = text_format(&self.dwrite, config)?;
         self.rgb = config.rgb().unwrap_or([1.0; 3]);
         self.background_opacity = config.background_opacity;
+        self.gear_drawn = None; // the gear shares the box's opacity
         self.position = config.position;
         Ok(())
     }
@@ -307,7 +312,13 @@ impl LyricBar {
             // the gap counts as over, so crossing it to reach the gear doesn't start the timeout
             let over_rect = RECT { left: bar.left, top: bar.top.min(top), right: left + size, bottom: bar.bottom.max(top + size) };
             let over = ok && PtInRect(&over_rect, cursor).as_bool();
-            if self.hover.gear_visible(over, now_ms) && shown && self.draw_gear(POINT { x: left, y: top }, size).is_ok() {
+            let at = (left, top, size);
+            let visible = self.hover.gear_visible(over, now_ms) && shown;
+            // redraw only when moved, resized or restyled; a layered redraw every tick is wasted work
+            if visible && self.gear_drawn != Some(at) {
+                self.gear_drawn = self.draw_gear(POINT { x: left, y: top }, size).is_ok().then_some(at);
+            }
+            if visible && self.gear_drawn.is_some() {
                 let _ = SetWindowPos(self.gear, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             } else {
                 let _ = ShowWindow(self.gear, SW_HIDE);
@@ -321,7 +332,8 @@ impl LyricBar {
             present(&self.target, self.gear, pos, SIZE { cx: size, cy: size }, |t| {
                 let r = GEAR_SIZE / 2.0;
                 let [br, bg, bb] = BOX_RGB;
-                let fill = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: br, g: bg, b: bb, a: self.background_opacity }, None)?;
+                // a layered window only takes clicks where alpha > 0, so keep the whole button clickable at low opacity
+                let fill = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: br, g: bg, b: bb, a: self.background_opacity.max(0.3) }, None)?;
                 let edge = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.12 }, None)?;
                 let glyph = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.85 }, None)?;
                 let centre = Vector2 { x: r, y: r };
@@ -468,7 +480,7 @@ impl LyricBar {
                     let o = 3.0; // the dashed edge sits just outside the box
                     let dash = D2D_RECT_F { left: rect.left - o, top: rect.top - o, right: rect.right + o, bottom: rect.bottom + o };
                     t.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dash, radiusX: CORNER + o, radiusY: CORNER + o }, &white, 1.5, &self.dashed);
-                    // Side handles: visual only for now (width dragging is #15).
+                    // shortcut: handles (and the chip's "拉兩側調整寬度") are visual only, make them drag the width in #15.
                     let hh = 28.0f32.min(h_dip);
                     let ht = top + (h_dip - hh) / 2.0;
                     for hl in [rect.left - 7.0, rect.right + 1.0] {
@@ -492,7 +504,6 @@ impl LyricBar {
     }
 }
 
-const SHADOW_STEPS: u32 = 7;
 
 /// Draws `paint` into a `size` per-pixel-alpha bitmap and puts it on the layered window `hwnd` at `pos`.
 fn present(target: &ID2D1DCRenderTarget, hwnd: HWND, pos: POINT, size: SIZE, paint: impl FnOnce(&ID2D1DCRenderTarget) -> Result<()>) -> Result<()> {
