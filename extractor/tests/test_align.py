@@ -1,6 +1,9 @@
+import io
 import unittest
+from unittest.mock import patch
 
-from extractor.align import patch_failed_lines
+from extractor.__main__ import main, parse_args
+from extractor.align import AlignmentError, list_models, patch_failed_lines, resolve_device
 
 
 class PatchFailedLinesTests(unittest.TestCase):
@@ -19,6 +22,64 @@ class PatchFailedLinesTests(unittest.TestCase):
         first = [(10.0, 12.0, "a"), (20.0, 20.0, "b"), (20.0, 22.0, "c")]
         retry = [(10.0, 12.0, "a"), (15.0, 15.0, "b"), (20.0, 22.0, "c")]
         self.assertEqual(patch_failed_lines(first, retry), first)
+
+
+class DeviceAndModelTests(unittest.TestCase):
+    def test_resolve_device_auto_falls_back_to_cpu_when_cuda_unavailable(self):
+        with patch("extractor.align.cuda_available", return_value=False):
+            self.assertEqual(resolve_device("auto"), "cpu")
+            self.assertEqual(resolve_device("cpu"), "cpu")
+            with self.assertRaises(AlignmentError):
+                resolve_device("cuda")
+
+    def test_resolve_device_uses_cuda_when_available(self):
+        with patch("extractor.align.cuda_available", return_value=True):
+            self.assertEqual(resolve_device("auto"), "cuda")
+            self.assertEqual(resolve_device("cuda"), "cuda")
+            self.assertEqual(resolve_device("cpu"), "cpu")
+
+    def test_list_models_deduplicates_aliases_and_reports_cache(self):
+        models = list_models()
+        names = [name for name, _ in models]
+        self.assertIn("large-v3", names)
+        self.assertIn("large-v3-turbo", names)
+        self.assertNotIn("large", names)
+        self.assertNotIn("turbo", names)
+        self.assertTrue(all(isinstance(cached, bool) for _, cached in models))
+
+    def test_cli_list_models_prints_tab_separated_lines(self):
+        buf = io.StringIO()
+        with patch("extractor.__main__.list_models", return_value=[("small", False), ("large-v3", True)]), patch("sys.__stdout__", buf):
+            self.assertEqual(main(["--list-models"]), 0)
+        self.assertEqual(buf.getvalue().splitlines(), ["small\t0", "large-v3\t1"])
+
+    def test_cli_parses_model_and_device_defaults(self):
+        args = parse_args(["--artist", "A", "--title", "T", "--duration", "120", "in.txt", "-o", "out.lrc"])
+        self.assertEqual(args.model, "large-v3")
+        self.assertEqual(args.device, "auto")
+        args = parse_args(["--model", "small", "--device", "cpu", "--artist", "A", "--title", "T", "--duration", "120", "in.txt", "-o", "out.lrc"])
+        self.assertEqual(args.model, "small")
+        self.assertEqual(args.device, "cpu")
+
+    def test_align_lines_uses_float32_on_cpu_and_float16_on_cuda(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        word = SimpleNamespace(start=1.0, end=2.0)
+        fake_result = SimpleNamespace(segments=[SimpleNamespace(words=[word])])
+        fake_model = SimpleNamespace(align=lambda *a, **kw: fake_result)
+        calls = []
+
+        def fake_load(model_name, device, compute_type):
+            calls.append((model_name, device, compute_type))
+            return fake_model
+
+        with patch("stable_whisper.load_faster_whisper", side_effect=fake_load):
+            align_lines(Path("vocals.wav"), ["hello"], "en", model_name="small", device="cpu")
+            align_lines(Path("vocals.wav"), ["hello"], "en", model_name="large-v3", device="cuda")
+
+        self.assertEqual(calls, [("small", "cpu", "float32"), ("large-v3", "cuda", "float16")])
 
 
 if __name__ == "__main__":

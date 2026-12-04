@@ -10,7 +10,7 @@ import io
 import sys
 from pathlib import Path
 
-from .align import AlignmentError, align_lines, separate_vocals
+from .align import AlignmentError, WHISPER_MODEL, align_lines, list_models, resolve_device, separate_vocals
 from .lyrics import clean_lines, detect_language, format_lrc
 from .youtube_source import YouTubeSourceError, fetch_official_audio
 
@@ -21,21 +21,20 @@ class Failure(Exception):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="extractor", description="Generate Synced Lyrics from a track's official YouTube audio.")
-    parser.add_argument("--artist", required=True)
-    parser.add_argument("--title", required=True)
-    parser.add_argument("--duration", required=True, type=int, help="track length in whole seconds")
-    parser.add_argument("lyrics", type=Path, help="Plain Lyrics text file")
-    parser.add_argument("-o", "--output", required=True, type=Path, help="Synced .lrc to write")
-    return parser.parse_args(argv)
-
-
-def require_cuda() -> None:
-    import torch  # heavy; imported only once arguments are valid
-
-    try:  # a real kernel launch, so a build without this GPU's kernels fails here too
-        torch.ones(1, device="cuda").add_(1).item()
-    except (AssertionError, RuntimeError) as error:
-        raise Failure("CUDA unavailable") from error
+    parser.add_argument("--list-models", action="store_true", help="print available models (<name>\\t<0|1>) and exit")
+    parser.add_argument("--model", default=WHISPER_MODEL, help="faster-whisper model name or Hugging Face repo ID")
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto", help="compute device")
+    parser.add_argument("--artist")
+    parser.add_argument("--title")
+    parser.add_argument("--duration", type=int, help="track length in whole seconds")
+    parser.add_argument("lyrics", nargs="?", type=Path, help="Plain Lyrics text file")
+    parser.add_argument("-o", "--output", type=Path, help="Synced .lrc to write")
+    args = parser.parse_args(argv)
+    if not args.list_models:
+        missing = [flag for flag, val in (("--artist", args.artist), ("--title", args.title), ("--duration", args.duration), ("lyrics", args.lyrics), ("-o/--output", args.output)) if val is None]
+        if missing:
+            parser.error(f"the following arguments are required: {', '.join(missing)}")
+    return args
 
 
 def stage(text: str) -> None:
@@ -44,20 +43,24 @@ def stage(text: str) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
+    if args.list_models:
+        for name, cached in list_models():
+            stage(f"{name}\t{1 if cached else 0}")
+        return
     try:
         lines = clean_lines(args.lyrics.read_text(encoding="utf-8"))
     except OSError as error:
         raise Failure(f"Cannot read the Plain Lyrics file: {error}") from error
     if not lines:
         raise Failure("The Plain Lyrics have no lines to align")
-    require_cuda()
     try:
+        device = resolve_device(args.device)
         stage("1/3 Finding the audio")
         audio = fetch_official_audio(args.artist, args.title, args.duration)
         stage("2/3 Separating vocals")
-        vocals = separate_vocals(audio.audio_path)
+        vocals = separate_vocals(audio.audio_path, device=device)
         stage("3/3 Aligning lyrics")
-        timed = align_lines(vocals, lines, detect_language(lines))
+        timed = align_lines(vocals, lines, detect_language(lines), model_name=args.model, device=device)
     except (YouTubeSourceError, AlignmentError) as error:
         raise Failure(str(error)) from error
     args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")

@@ -3,7 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use floatlyric::bar::{self, Input, LyricBar};
-use floatlyric::config::Config;
+use floatlyric::config::{Config, ExtractorDevice};
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
 use floatlyric::i18n::{Lang, S};
 use floatlyric::settings::{self, HotkeyProblem};
@@ -83,9 +83,17 @@ impl ConfigFile {
 }
 
 /// Runs the Lyric Extractor (blocking) and returns the Synced Lyrics it wrote to the Lyrics Folder:
-/// `extractor --artist <artist> --title <title> --duration <seconds> <plain-lyrics.txt> -o <out.lrc>`.
+/// `extractor --artist <artist> --title <title> --duration <seconds> <plain-lyrics.txt> -o <out.lrc> --model <model> --device <device>`.
 /// It finds the audio itself; FloatLyric has none. Each line it prints to stdout goes to `progress` as it comes.
-fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder, mut progress: impl FnMut(&str)) -> Result<floatlyric::lrc::Lyrics, String> {
+fn extract(
+    exe: &Path,
+    model: &str,
+    device: ExtractorDevice,
+    track: &core::Track,
+    plain: &str,
+    folder: &LyricsFolder,
+    mut progress: impl FnMut(&str),
+) -> Result<floatlyric::lrc::Lyrics, String> {
     use std::io::{BufRead, Read};
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
@@ -99,6 +107,7 @@ fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder, 
         .arg(&input)
         .arg("-o")
         .arg(&out)
+        .args(["--model", model, "--device", device.as_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -132,6 +141,65 @@ fn extract(exe: &Path, track: &core::Track, plain: &str, folder: &LyricsFolder, 
     }
 }
 
+/// Queries `extractor --list-models` with a 10 s timeout. Returns `None` on failure, timeout,
+/// or unexpected output (e.g. a third-party extractor that doesn't support `--list-models`).
+fn list_extractor_models(exe: &Path) -> Option<Vec<settings::ExtractorModel>> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    let mut child = std::process::Command::new(exe)
+        .arg("--list-models")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    parse_model_list(&reader.join().ok()?)
+}
+
+fn parse_model_list(stdout: &str) -> Option<Vec<settings::ExtractorModel>> {
+    let mut models = Vec::new();
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (name, flag) = line.split_once('\t')?;
+        let name = name.trim();
+        let cached = match flag.trim() {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        if name.is_empty() {
+            return None;
+        }
+        models.push(settings::ExtractorModel { name: name.into(), cached });
+    }
+    (!models.is_empty()).then_some(models)
+}
+
 /// The configured Lyrics Folder, or the default one.
 fn lyrics_folder(config: &Config) -> LyricsFolder {
     match &config.lyrics_folder {
@@ -147,6 +215,19 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
     // Where the current lyrics came from, for the Settings Window ("Local", "LRCLIB", "NetEase").
     let (source_tx, source_rx) = mpsc::channel::<(core::Track, &'static str)>();
     let mut source: Option<(core::Track, &'static str)> = None;
+    // Async `--list-models` results, cached per configured `lyric_extractor` path.
+    let (models_tx, models_rx) = mpsc::channel::<(PathBuf, Option<Vec<settings::ExtractorModel>>)>();
+    let mut models_cache: Option<(PathBuf, settings::ExtractorModels)> = None;
+    let refresh_models = |exe: &Path, cache: &mut Option<(PathBuf, settings::ExtractorModels)>| {
+        if !cache.as_ref().is_some_and(|(p, m)| p == exe && matches!(m, settings::ExtractorModels::Ready(_))) {
+            *cache = Some((exe.to_path_buf(), settings::ExtractorModels::Loading));
+        }
+        let (exe, tx) = (exe.to_path_buf(), models_tx.clone());
+        std::thread::spawn(move || {
+            let found = list_extractor_models(&exe);
+            let _ = tx.send((exe, found));
+        });
+    };
     let mut core = Core::default();
     apply_settings(&mut core, &config.config);
     let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
@@ -207,7 +288,12 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 Input::OpenMenu => {
                     lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), core.track().is_some());
                 }
-                Input::OpenSettings => settings::open(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem)),
+                Input::OpenSettings => {
+                    if let Some(exe) = config.config.lyric_extractor.as_deref() {
+                        refresh_models(exe, &mut models_cache);
+                    }
+                    settings::open(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache));
+                }
                 Input::EditLyrics => {
                     if let Some(track) = core.track() {
                         // A new empty file is where lyrics found elsewhere get pasted; saved text becomes Plain Lyrics.
@@ -295,6 +381,13 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
         if restyle {
             apply_settings(&mut core, &config.config);
             store = Arc::new(lyrics_folder(&config.config));
+            match config.config.lyric_extractor.as_deref() {
+                None => models_cache = None,
+                Some(exe) if models_cache.as_ref().map(|(p, _)| p.as_path()) != Some(exe) => {
+                    refresh_models(exe, &mut models_cache);
+                }
+                Some(_) => {}
+            }
             if !recording {
                 let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
             }
@@ -332,11 +425,17 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     }
                     Effect::RunExtractor(track, text) => {
                         let Some(exe) = config.config.lyric_extractor.clone() else { continue };
-                        let (tx, store) = (tx.clone(), store.clone());
+                        let model = config.config.lyric_extractor_model.clone();
+                        let device = config.config.lyric_extractor_device;
+                        let (tx, models_tx, store) = (tx.clone(), models_tx.clone(), store.clone());
                         std::thread::spawn(move || {
                             let progress = |line: &str| drop(tx.send(Event::GenerateProgress(track.clone(), line.into())));
-                            match extract(&exe, &track, &text, &store, progress) {
-                                Ok(found) => drop(tx.send(Event::LyricsResolved(track, Some(found)))),
+                            match extract(&exe, &model, device, &track, &text, &store, progress) {
+                                Ok(found) => {
+                                    let _ = tx.send(Event::LyricsResolved(track, Some(found)));
+                                    let refreshed = list_extractor_models(&exe);
+                                    let _ = models_tx.send((exe, refreshed));
+                                }
                                 Err(e) => {
                                     let _ = tx.send(Event::GenerateFailed(track.clone()));
                                     bar::report_error(&lang.f(S::GenerateFailed, &[&track.title, &e]));
@@ -349,6 +448,12 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
             }
         }
         source = source_rx.try_iter().last().or(source);
+        for (path, found) in models_rx.try_iter() {
+            if config.config.lyric_extractor.as_deref() == Some(path.as_path()) {
+                let state = found.map_or(settings::ExtractorModels::Unavailable, settings::ExtractorModels::Ready);
+                models_cache = Some((path, state));
+            }
+        }
         let mut now = core.display(now_ms());
         if config.config.traditional_chinese {
             now = now.map(|t| traditional(t, core.lyrics()));
@@ -363,7 +468,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
             lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
         }
         if settings::is_open() {
-            settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem));
+            settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache));
         }
         // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was.
         // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
@@ -380,8 +485,20 @@ fn apply_settings(core: &mut Core, config: &Config) {
 }
 
 /// What the Settings Window shows.
-fn view(config: &ConfigFile, store: &LyricsFolder, core: &Core, bar: &LyricBar, source: &Option<(core::Track, &'static str)>, problem: &Option<(usize, HotkeyProblem)>) -> settings::View {
+fn view(
+    config: &ConfigFile,
+    store: &LyricsFolder,
+    core: &Core,
+    bar: &LyricBar,
+    source: &Option<(core::Track, &'static str)>,
+    problem: &Option<(usize, HotkeyProblem)>,
+    models_cache: &Option<(PathBuf, settings::ExtractorModels)>,
+) -> settings::View {
     let track = core.track().cloned();
+    let extractor_models = match (&config.config.lyric_extractor, models_cache) {
+        (Some(exe), Some((cached_exe, state))) if exe == cached_exe => state.clone(),
+        _ => settings::ExtractorModels::Loading,
+    };
     settings::View {
         config: config.config.clone(),
         lyrics_folder: store.0.clone(),
@@ -393,6 +510,7 @@ fn view(config: &ConfigFile, store: &LyricsFolder, core: &Core, bar: &LyricBar, 
         sung: core.sung_line(now_ms()),
         taps: core.tap_sync().map(|(taps, _)| taps.to_vec()),
         can_generate: config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()),
+        extractor_models,
         hotkey_problem: problem.clone(),
         track,
     }
@@ -468,10 +586,13 @@ mod tests {
     #[test]
     fn extractor_output_is_read_back_as_synced_lyrics() {
         // %9 is the path after -o; %7 the Plain Lyrics file, which must hold the text.
-        let (exe, folder) =
-            stub("ok", "@echo off\r\necho 1/2 Finding\r\nfindstr /c:\"la la\" %7 >nul || exit /b 3\r\necho 2/2 Aligning\r\n> %9 echo [00:01.00]la la\r\n");
+        // %* also contains --model and --device at the end.
+        let (exe, folder) = stub(
+            "ok",
+            "@echo off\r\necho 1/2 Finding\r\nfindstr /c:\"la la\" %7 >nul || exit /b 3\r\necho %* | findstr /c:\"--model small --device cpu\" >nul || exit /b 4\r\necho 2/2 Aligning\r\n> %9 echo [00:01.00]la la\r\n",
+        );
         let mut progress = vec![];
-        let found = extract(&exe, &track(), "la la", &folder, |line| progress.push(line.to_string()));
+        let found = extract(&exe, "small", ExtractorDevice::Cpu, &track(), "la la", &folder, |line| progress.push(line.to_string()));
         assert_eq!(found, Ok(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "la la".into() }], offset_ms: 0 }));
         assert_eq!(progress, ["1/2 Finding", "2/2 Aligning"], "stdout lines pass on as they come");
     }
@@ -479,12 +600,30 @@ mod tests {
     #[test]
     fn extractor_failure_is_an_error_not_a_panic() {
         let (exe, folder) = stub("fail", "@echo off\r\necho no audio found 1>&2\r\nexit /b 2\r\n");
-        let err = extract(&exe, &track(), "la la", &folder, |_| ()).unwrap_err();
+        let err = extract(&exe, "large-v3", ExtractorDevice::Auto, &track(), "la la", &folder, |_| ()).unwrap_err();
         assert!(err.contains("no audio found"), "{err}");
 
         let (exe, folder) = stub("silent", "@echo off\r\n");
-        assert!(extract(&exe, &track(), "la la", &folder, |_| ()).is_err(), "exit 0 without a .lrc");
+        assert!(extract(&exe, "large-v3", ExtractorDevice::Auto, &track(), "la la", &folder, |_| ()).is_err(), "exit 0 without a .lrc");
 
-        assert!(extract(Path::new("does-not-exist.exe"), &track(), "x", &folder, |_| ()).is_err());
+        assert!(extract(Path::new("does-not-exist.exe"), "large-v3", ExtractorDevice::Auto, &track(), "x", &folder, |_| ()).is_err());
+    }
+
+    #[test]
+    fn list_extractor_models_parses_valid_output_and_degrades_on_unsupported() {
+        let (exe, _) = stub("models", "@echo off\r\necho small\t0\r\necho large-v3\t1\r\n");
+        assert_eq!(
+            list_extractor_models(&exe),
+            Some(vec![
+                settings::ExtractorModel { name: "small".into(), cached: false },
+                settings::ExtractorModel { name: "large-v3".into(), cached: true },
+            ])
+        );
+
+        let (bad, _) = stub("models-bad", "@echo off\r\necho usage: custom-extractor\r\n");
+        assert_eq!(list_extractor_models(&bad), None);
+
+        let (fail, _) = stub("models-fail", "@echo off\r\nexit /b 1\r\n");
+        assert_eq!(list_extractor_models(&fail), None);
     }
 }

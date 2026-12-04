@@ -9,7 +9,7 @@
 //! messages back into this window.
 
 use crate::bar::{self, Input};
-use crate::config::{self, Config, Theme};
+use crate::config::{self, Config, ExtractorDevice, Theme};
 use crate::core::Track;
 use crate::i18n::{Lang, S};
 use crate::lrc::{self, Line, Lyrics};
@@ -76,7 +76,23 @@ pub struct View {
     pub taps: Option<Vec<i64>>,
     /// As the Menu: `None` hides "Generate lyrics", `Some(enabled)` shows it.
     pub can_generate: Option<bool>,
+    pub extractor_models: ExtractorModels,
     pub hotkey_problem: Option<(usize, HotkeyProblem)>,
+}
+
+/// One Whisper model reported by `extractor --list-models`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtractorModel {
+    pub name: String,
+    pub cached: bool,
+}
+
+/// State of the async `extractor --list-models` query for the configured `lyric_extractor`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtractorModels {
+    Loading,
+    Ready(Vec<ExtractorModel>),
+    Unavailable,
 }
 
 /// Why a recorded hotkey wasn't saved.
@@ -125,6 +141,8 @@ enum Ch {
     Language,
     Font,
     MaxLines,
+    ExtractorModel,
+    ExtractorDevice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,6 +155,7 @@ enum Sl {
 enum B {
     LyricsFolder,
     Extractor,
+    ClearExtractor,
     OpenConfig,
     NextCandidate,
     SearchWeb,
@@ -1030,6 +1049,18 @@ impl Ui {
                         }
                         self.fonts_list.iter().map(|f| (f.clone(), *f == self.view.config.font)).collect()
                     }
+                    Ch::ExtractorModel => {
+                        let items: Vec<(String, bool)> = self.model_choices().into_iter().map(|(_, label, checked)| (label, checked)).collect();
+                        if items.is_empty() {
+                            return None;
+                        }
+                        items
+                    }
+                    Ch::ExtractorDevice => [S::DeviceAuto, S::DeviceCuda, S::DeviceCpu]
+                        .iter()
+                        .zip([ExtractorDevice::Auto, ExtractorDevice::Cuda, ExtractorDevice::Cpu])
+                        .map(|(s, d)| (self.t(*s).to_string(), v.config.lyric_extractor_device == d))
+                        .collect(),
                 };
                 return Some(Later::Menu(ch, items));
             }
@@ -1054,6 +1085,7 @@ impl Ui {
         match b {
             B::LyricsFolder => push(Input::ChangeLyricsFolder),
             B::Extractor => return Some(Later::PickExtractor),
+            B::ClearExtractor => self.set(|c| c.lyric_extractor = None),
             B::OpenConfig => push(Input::OpenConfig),
             B::NextCandidate => push(Input::NextCandidateHotkey),
             B::SearchWeb => push(Input::SearchLyrics),
@@ -1237,6 +1269,23 @@ impl Ui {
         }
     }
 
+    /// `(raw_name, display_label, selected)` for the model dropdown, keeping a custom config value if unlisted.
+    fn model_choices(&self) -> Vec<(String, String, bool)> {
+        let ExtractorModels::Ready(models) = &self.view.extractor_models else {
+            return Vec::new();
+        };
+        let current = &self.view.config.lyric_extractor_model;
+        let mut out = Vec::with_capacity(models.len() + 1);
+        if !models.iter().any(|m| m.name == *current) {
+            out.push((current.clone(), current.clone(), true));
+        }
+        for m in models {
+            let label = if m.cached { self.lang.f(S::ModelCached, &[&m.name]) } else { m.name.clone() };
+            out.push((m.name.clone(), label, m.name == *current));
+        }
+        out
+    }
+
     fn chose(&mut self, ch: Ch, index: usize) {
         match ch {
             Ch::Theme => self.set(|c| c.theme = [Theme::System, Theme::Dark, Theme::Light][index]),
@@ -1247,6 +1296,12 @@ impl Ui {
                     self.set(|c| c.font = f);
                 }
             }
+            Ch::ExtractorModel => {
+                if let Some((name, _, _)) = self.model_choices().into_iter().nth(index) {
+                    self.set(|c| c.lyric_extractor_model = name);
+                }
+            }
+            Ch::ExtractorDevice => self.set(|c| c.lyric_extractor_device = [ExtractorDevice::Auto, ExtractorDevice::Cuda, ExtractorDevice::Cpu][index]),
         }
     }
 
@@ -1462,14 +1517,41 @@ impl L<'_> {
         });
         self.group_title(self.t(S::Files));
         let folder = v.lyrics_folder.display().to_string();
+        let extractor_set = c.lyric_extractor.is_some();
         let extractor = c.lyric_extractor.as_ref().map_or(self.t(S::NotSet).to_string(), |p| p.display().to_string());
+        let model_label = match &v.extractor_models {
+            ExtractorModels::Ready(models) if models.iter().any(|m| m.name == c.lyric_extractor_model && m.cached) => {
+                self.ui.lang.f(S::ModelCached, &[&c.lyric_extractor_model])
+            }
+            _ => c.lyric_extractor_model.clone(),
+        };
+        let model_hint = match &v.extractor_models {
+            ExtractorModels::Loading => Some((self.t(S::ModelsLoading).into(), St::Dim)),
+            ExtractorModels::Unavailable => Some((self.t(S::ModelsUnavailable).into(), St::Dim)),
+            ExtractorModels::Ready(_) => None,
+        };
+        let device_label = match c.lyric_extractor_device {
+            ExtractorDevice::Auto => self.t(S::DeviceAuto),
+            ExtractorDevice::Cuda => self.t(S::DeviceCuda),
+            ExtractorDevice::Cpu => self.t(S::DeviceCpu),
+        };
         self.group(|l| {
             let change = l.button(l.t(S::Change), B::LyricsFolder, false, true);
             l.row(l.t(S::LyricsFolder), None, vec![(300.0, None, Draw::Text(folder, St::Mono, Align::Right)), change]);
-            let choose = l.button(l.t(S::Choose), B::Extractor, false, true);
-            l.row(l.t(S::Extractor), None, vec![(300.0, None, Draw::Text(extractor, St::Mono, Align::Right)), choose]);
             let open = l.button(l.t(S::Open), B::OpenConfig, false, true);
             l.row(l.t(S::ConfigFile), Some((l.t(S::ConfigHint).into(), St::Dim)), vec![open]);
+        });
+        self.group_title(self.t(S::Extractor));
+        self.group(|l| {
+            let choose = l.button(l.t(S::Choose), B::Extractor, false, true);
+            if extractor_set {
+                let clear = l.button(l.t(S::Clear), B::ClearExtractor, false, true);
+                l.row(l.t(S::Extractor), None, vec![(230.0, None, Draw::Text(extractor, St::Mono, Align::Right)), clear, choose]);
+                l.row(l.t(S::ExtractorModel), model_hint, l.choice(Ch::ExtractorModel, &model_label, 220.0));
+                l.row(l.t(S::ExtractorDevice), None, l.choice(Ch::ExtractorDevice, device_label, 220.0));
+            } else {
+                l.row(l.t(S::Extractor), None, vec![(300.0, None, Draw::Text(extractor, St::Mono, Align::Right)), choose]);
+            }
         });
     }
 

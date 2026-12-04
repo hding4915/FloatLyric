@@ -22,6 +22,10 @@ pub struct Config {
     pub max_lines: u32,
     /// The Lyric Extractor program. Unset: no "generate lyrics for this track" in the Menu.
     pub lyric_extractor: Option<PathBuf>,
+    /// Whisper model name (or Hugging Face repo ID) passed to the Lyric Extractor via `--model`.
+    pub lyric_extractor_model: String,
+    /// Compute device passed to the Lyric Extractor via `--device`.
+    pub lyric_extractor_device: ExtractorDevice,
     /// Where the Lyric Bar was dragged to: its top centre, in screen pixels. Unset: above the taskbar.
     pub position: Option<Position>,
     /// Where Local Lyrics live. Unset: `%APPDATA%\FloatLyric\lyrics`. Changed from the Menu.
@@ -61,6 +65,27 @@ pub enum Language {
     System,
 }
 
+/// Compute device for the Lyric Extractor. Unknown values fall back to `Auto`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtractorDevice {
+    Cuda,
+    Cpu,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl ExtractorDevice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cuda => "cuda",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Position {
@@ -97,6 +122,8 @@ impl Default for Config {
             width: 640.0,
             max_lines: 3,
             lyric_extractor: None,
+            lyric_extractor_model: "large-v3".into(),
+            lyric_extractor_device: ExtractorDevice::Auto,
             position: None,
             lyrics_folder: None,
             theme: Theme::System,
@@ -176,6 +203,9 @@ impl Config {
         }
         if c.font.trim().is_empty() {
             return Err("font must not be empty".into());
+        }
+        if c.lyric_extractor_model.trim().is_empty() {
+            return Err("lyric_extractor_model must not be empty".into());
         }
         c.rgb()?;
         for combo in [
@@ -288,6 +318,7 @@ mod tests {
             "color = \"white\"",
             "color = \"#GG0000\"",
             "font = \"\"",
+            "lyric_extractor_model = \"\"",
             "[hotkeys]\nshow_hide = \"Ctrl+Alt+Nope\"",
             "[hotkeys]\nlock_unlock = \"L\"",
             "[hotkeys]\nlyrics_later = \"Ctrl+Alt+?\"",
@@ -308,8 +339,27 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let c = Config { font_size: 34.0, width: 812.5, max_lines: 5, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
+        let c = Config {
+            font_size: 34.0,
+            width: 812.5,
+            max_lines: 5,
+            lyric_extractor: Some(r"C:\Tools\extractor.exe".into()),
+            lyric_extractor_model: "large-v3-turbo".into(),
+            lyric_extractor_device: ExtractorDevice::Cpu,
+            position: Some(Position { x: 960, y: -20 }),
+            lyrics_folder: Some(r"D:\Music\歌詞".into()),
+            ..Config::default()
+        };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
+    }
+
+    #[test]
+    fn extractor_device_defaults_and_unknown_falls_back_to_auto() {
+        assert_eq!(Config::default().lyric_extractor_model, "large-v3");
+        assert_eq!(Config::default().lyric_extractor_device, ExtractorDevice::Auto);
+        assert_eq!(Config::parse("lyric_extractor_device = \"cuda\"").unwrap().lyric_extractor_device, ExtractorDevice::Cuda);
+        assert_eq!(Config::parse("lyric_extractor_device = \"cpu\"").unwrap().lyric_extractor_device, ExtractorDevice::Cpu);
+        assert_eq!(Config::parse("lyric_extractor_device = \"tpu\"").unwrap().lyric_extractor_device, ExtractorDevice::Auto);
     }
 
     #[test]

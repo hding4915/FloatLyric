@@ -17,4 +17,4 @@ The earlier tool, SpeechTimestamp (faster-whisper + Groq LLM), got times wrong f
 
 ## Consequences
 
-The extractor needs a CUDA GPU and fails rather than falling back to CPU. A YouTube upload whose intro is longer or shorter than Spotify's shifts every line by the same amount; the per-track Offset corrects that. Tracks with no official YouTube upload can't be extracted until the Spotify fallback exists.
+The extractor defaults to `auto` device selection: it checks CUDA with a real kernel launch and falls back to CPU (`float32` for faster-whisper, since `int8` degrades forced-alignment cross-attention) when CUDA is unavailable; `cuda` fails fast as before, and `cpu` forces CPU. `pyproject.toml` stays on the single `pytorch-cu128` index (which also runs on CPU, at the cost of a larger install). Vocal separation stays always on to keep alignment accuracy. A YouTube upload whose intro is longer or shorter than Spotify's shifts every line by the same amount; the per-track Offset corrects that. Tracks with no official YouTube upload can't be extracted until the Spotify fallback exists.

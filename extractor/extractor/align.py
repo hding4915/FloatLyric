@@ -1,4 +1,4 @@
-"""The model steps: demucs vocal separation, then stable-ts forced alignment on CUDA."""
+"""The model steps: demucs vocal separation, then stable-ts forced alignment on CUDA or CPU."""
 from __future__ import annotations
 
 import warnings
@@ -14,14 +14,54 @@ class AlignmentError(RuntimeError):
     pass
 
 
-def separate_vocals(audio: Path) -> Path:
+def cuda_available() -> bool:
+    """True when a real CUDA kernel launch succeeds (catches builds missing this GPU's kernels)."""
+    import torch  # heavy; imported only when probing CUDA
+
+    try:
+        torch.ones(1, device="cuda").add_(1).item()
+    except (AssertionError, RuntimeError):
+        return False
+    return True
+
+
+def resolve_device(requested: str) -> str:
+    """Resolve 'auto' / 'cuda' / 'cpu' to 'cuda' or 'cpu'."""
+    if requested == "cpu":
+        return "cpu"
+    if cuda_available():
+        return "cuda"
+    if requested == "cuda":
+        raise AlignmentError("CUDA unavailable")
+    return "cpu"
+
+
+def list_models() -> list[tuple[str, bool]]:
+    """Available faster-whisper models (deduplicated by HF repo ID) with local cache status."""
+    from faster_whisper import available_models
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub import try_to_load_from_cache
+
+    seen_repos: set[str] = set()
+    out: list[tuple[str, bool]] = []
+    for name in available_models():
+        repo_id = _MODELS.get(name, name)
+        if repo_id in seen_repos:
+            continue
+        seen_repos.add(repo_id)
+        cached = isinstance(try_to_load_from_cache(repo_id, "model.bin"), str)
+        out.append((name, cached))
+    return out
+
+
+def separate_vocals(audio: Path, device: str = "cuda") -> Path:
     """htdemucs vocals, cached as vocals.wav next to the audio so re-runs skip separation."""
     vocals = audio.with_name("vocals.wav")
     if vocals.is_file() and vocals.stat().st_size:
         return vocals
     from demucs.api import Separator, save_audio
 
-    separator = Separator(model="htdemucs", device="cuda")
+    separator = Separator(model="htdemucs", device=device)
     _, stems = separator.separate_audio_file(audio)
     partial = audio.with_name("vocals.tmp.wav")  # save_audio picks the format from the suffix
     save_audio(stems["vocals"], partial, samplerate=separator.samplerate)
@@ -49,11 +89,13 @@ def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
     return out
 
 
-def align_lines(vocals: Path, lines: list[str], language: str) -> Timed:
+def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda") -> Timed:
     """(start, end, line) per line, from its first word's start and last word's end; never segment times."""
     import stable_whisper
 
-    model = stable_whisper.load_faster_whisper(WHISPER_MODEL, device="cuda", compute_type="float16")
+    # int8 quantization degrades cross-attention weights used by forced alignment, causing high word-failure rates.
+    compute_type = "float16" if device == "cuda" else "float32"
+    model = stable_whisper.load_faster_whisper(model_name, device=device, compute_type=compute_type)
     timed = _align(model, vocals, lines, language)
     if any(map(_failed, timed)):
         # A long held word (e.g. a sung "Endlessly") can exceed stable-ts's word-duration caps and come back

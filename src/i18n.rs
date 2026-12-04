@@ -112,7 +112,16 @@ strings! {
     Change => "變更…", "Change…";
     Extractor => "Lyric Extractor", "Lyric Extractor";
     Choose => "選擇…", "Choose…";
+    Clear => "清除", "Clear";
     NotSet => "未設定", "Not set";
+    ExtractorModel => "模型", "Model";
+    ExtractorDevice => "裝置", "Device";
+    DeviceAuto => "自動（CUDA 優先）", "Auto (CUDA if available)";
+    DeviceCuda => "CUDA（GPU）", "CUDA (GPU)";
+    DeviceCpu => "CPU", "CPU";
+    ModelCached => "{} (已下載)", "{} (cached)";
+    ModelsLoading => "正在讀取可用模型…", "Loading available models…";
+    ModelsUnavailable => "無法讀取模型清單（仍可使用目前設定值）", "Couldn't list models (current value still applies)";
     ConfigFile => "config.toml", "config.toml";
     ConfigHint => "這裡沒有的設定，仍可直接改檔案", "Settings not shown here can still be edited in the file";
     Open => "開啟", "Open";
