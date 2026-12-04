@@ -5,9 +5,13 @@ Exit 0 with a Synced .lrc written to -o, or non-zero with a one-line reason on s
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import sys
 from pathlib import Path
 
+from .align import AlignmentError, align_lines, separate_vocals
+from .lyrics import clean_lines, detect_language, format_lrc
 from .youtube_source import YouTubeSourceError, fetch_official_audio
 
 
@@ -35,23 +39,28 @@ def require_cuda() -> None:
 
 
 def run(args: argparse.Namespace) -> None:
-    if not args.lyrics.is_file():
-        raise Failure(f"Plain Lyrics file not found: {args.lyrics}")
+    try:
+        lines = clean_lines(args.lyrics.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise Failure(f"Cannot read the Plain Lyrics file: {error}") from error
+    if not lines:
+        raise Failure("The Plain Lyrics have no lines to align")
     require_cuda()
     try:
         audio = fetch_official_audio(args.artist, args.title, args.duration)
-    except YouTubeSourceError as error:
+        timed = align_lines(separate_vocals(audio.audio_path), lines, detect_language(lines))
+    except (YouTubeSourceError, AlignmentError) as error:
         raise Failure(str(error)) from error
-    print(f"{'Reused' if audio.reused else 'Downloaded'} {audio.video_id}: {audio.audio_path}")
-    # Next steps (#17): demucs vocals, stable-ts alignment, write args.output.
-    raise Failure("Alignment not implemented yet")
+    args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     sys.stderr.reconfigure(encoding="utf-8")  # FloatLyric decodes stderr as UTF-8
     args = parse_args(argv)
     try:
-        run(args)
+        # Libraries' progress bars and warnings would land in front of the reason FloatLyric shows.
+        with contextlib.redirect_stderr(io.StringIO()):
+            run(args)
     except Exception as error:  # anything, even a bug, ends as one line: FloatLyric shows all of stderr
         reason = str(error) if isinstance(error, Failure) else f"{type(error).__name__}: {error}"
         print(" ".join(reason.split()), file=sys.stderr)
