@@ -1,0 +1,92 @@
+# FloatLyric
+
+[English](README.md) | 繁體中文
+
+一款極輕量的 Windows 原生 Spotify 桌面浮動歌詞工具 — 使用 Rust、Win32 與 Direct2D/DirectWrite 打造。
+
+- **輕巧省資源**：單一執行檔約 3.5 MB、常駐記憶體約 30 MB、正常播放歌詞時背景 CPU 接近 0%。
+- **免設定 Spotify API**：直接透過 Windows SMTC 讀取目前曲目、播放進度與跳轉時間，不需要申請 API 金鑰或安裝瀏覽器擴充。
+- **多來源歌詞搜尋**：本機 `.lrc` 資料夾 → [LRCLIB](https://lrclib.net/) → 網易雲音樂，自動快取到本機。
+- **內建設定視窗**：支援深色／淺色主題（或跟隨系統），以及繁體中文／英文介面即時切換。
+
+## 功能特色
+
+- **桌面浮動歌詞列**：永遠置頂的半透明歌詞列；解鎖時可拖曳位置、拖曳左右邊緣調寬度、滾輪調整字級，鎖定後完全點擊穿透不干擾操作。
+- **簡體自動顯示為繁體**：可選擇將簡體中文歌詞與曲目資訊即時以繁體中文顯示，不更動原始 `.lrc` 檔案（含日文假名的曲目會自動跳過，避免誤轉）。
+- **編輯歌詞**：在設定視窗內直接編輯 `.lrc` 文字與時間軸，左側以 `♪` 即時標示正在唱的那一句，並支援切換候選歌詞與上網搜尋。
+- **時間調整**：可調整整首 Offset 或只平移勾選的區段（自動限制不越過前後句），雙擊任一句歌詞即可讓 Spotify 直接跳到該句時間。
+- **Tap Sync 手動打拍同步**：為純文字歌詞手動敲出時間軸，支援「上一步自動倒帶」與「進入時從頭播放」。
+- **全域快捷鍵**：可直接在鍵盤上錄製自訂快捷鍵，內建重複與系統衝突偵測。
+- **選配 AI 時間軸產生器（Lyric Extractor）**：透過 Demucs 人聲分離＋`faster-whisper`（`stable-ts`）強制對齊 YouTube 官方音訊，支援自動掃描可下載模型清單與 `Auto` / `CUDA` / `CPU` 裝置選擇。
+
+## 安裝與使用
+
+### 直接下載（Windows 10 / 11）
+
+1. 前往 [GitHub Releases](../../releases) 下載 `floatlyric.exe`。
+2. 直接執行 `floatlyric.exe`，無需安裝或額外執行環境。
+3. 使用 Spotify 桌面版播歌，浮動歌詞列會自動出現。
+
+> **提示**：由於執行檔尚未經過數位簽章，首次下載執行時 Windows SmartScreen 可能會跳出警告；點選「**其他資訊 → 仍要執行**」即可，或依下方步驟自行從原始碼編譯。
+
+### 從原始碼編譯
+
+需在 Windows 10/11 安裝 [Rust 工具鏈](https://rustup.rs/)（`x86_64-pc-windows-msvc`）與 Visual Studio C++ Build Tools：
+
+```powershell
+cargo build --release
+.\target\release\floatlyric.exe
+```
+
+## 預設全域快捷鍵
+
+所有快捷鍵皆可在 **設定 → 快捷鍵**（或 `config.toml`）自訂、錄製或清除：
+
+| 功能 | 預設快捷鍵 |
+| --- | --- |
+| 顯示／隱藏歌詞列 | `Ctrl+Alt+H` |
+| 鎖定／解鎖歌詞列 | `Ctrl+Alt+L` |
+| 歌詞提早（Offset `+0.5 s`） | `Ctrl+Alt+Z` |
+| 歌詞延後（Offset `-0.5 s`） | `Ctrl+Alt+X` |
+| 切換下一個候選歌詞 | `Ctrl+Alt+N` |
+| 進入／離開 Tap Sync | `Ctrl+Alt+T` |
+| Tap Sync：標記下一句 | `Ctrl+Alt+J` |
+| Tap Sync：上一步 | `Ctrl+Alt+U` |
+
+## 設定檔與本機歌詞位置
+
+- **設定檔**：`%APPDATA%\FloatLyric\config.toml`（儲存後會自動熱重載，也可從 **設定 → 一般** 直接開啟）
+- **本機歌詞資料夾**：預設為 `%APPDATA%\FloatLyric\lyrics`（可在 **設定 → 一般** 更改並搬移）
+
+將滑鼠移到歌詞列上點擊齒輪，或右鍵點擊系統匣圖示 →「**設定…**」即可開啟設定視窗。
+
+## 選配：Lyric Extractor（AI 產生時間軸）
+
+Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Python 或任何 AI 模型；未設定時，FloatLyric 仍可完整使用本機 `.lrc`、LRCLIB、網易雲音樂與 Tap Sync。
+
+如需啟用 AI 自動對齊純文字歌詞：
+
+1. 安裝 [uv](https://docs.astral.sh/uv/)（會自動管理 Python 3.12 與相依套件）。
+2. 初始化環境（僅需執行一次）：
+   ```powershell
+   cd extractor
+   uv sync
+   ```
+3. 在 FloatLyric 開啟 **設定 → 一般 → Lyric Extractor**，選擇 `extractor\extractor.cmd`。
+4. 選擇想使用的 Whisper 模型（自動從 `faster-whisper` 偵測可下載清單）與運算裝置（`Auto` / `CUDA` / `CPU`）。
+
+> 模型（`htdemucs` 人聲分離模型與所選的 Whisper 模型）僅會在**第一次按下「產生時間軸」**時自動下載到本機快取。
+
+## 架構與設計紀錄
+
+主要技術決策皆記錄在 [`docs/adr/`](docs/adr/)：
+
+- [ADR 0001](docs/adr/0001-rust-win32-not-tauri.md) — 選用 Rust + Win32 而非 Tauri
+- [ADR 0002](docs/adr/0002-smtc-not-spotify-api.md) — 使用 Windows SMTC 而非 Spotify Web API
+- [ADR 0003](docs/adr/0003-extractor-forced-alignment.md) — Lyric Extractor 採用強制對齊（Forced Alignment）
+- [ADR 0004](docs/adr/0004-netease-second-lyric-source.md) — 加入網易雲音樂作為第二線上歌詞來源
+- [ADR 0005](docs/adr/0005-settings-window-drawn-with-direct2d.md) — 設定視窗以 Direct2D 繪製
+
+## 授權條款
+
+[MIT](LICENSE)
