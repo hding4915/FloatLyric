@@ -81,18 +81,11 @@ To enable AI timestamp generation for plain lyrics:
 
 ### The Lyric Bar turns lighter and blurry over white backgrounds
 
-This comes from Windows' **MPO (Multiplane Overlay)**, not from FloatLyric. When MPO kicks in, the display driver blends the translucent bar differently, and the box washes out. You can fix it either way:
+This comes from Windows' **MPO (Multiplane Overlay)**, not from FloatLyric. When MPO kicks in, the display driver blends the translucent bar differently, and the box washes out.
 
-- **Disable MPO** (run in an administrator PowerShell; no reboot needed, the screen goes black for a second while DWM restarts):
-  ```powershell
-  New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode -PropertyType DWord -Value 5 -Force; taskkill /f /im dwm.exe
-  ```
-  To undo:
-  ```powershell
-  Remove-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode; taskkill /f /im dwm.exe
-  ```
-  Disabling MPO can cost a little GPU power and latency in borderless games and video playback. A major Windows update may reset it.
-- **Keep MPO and raise the opacity**: in **Settings → General → Appearance**, set **Background opacity** to about 0.96 (or `background_opacity = 0.96` in `config.toml`). A nearly opaque box leaves nothing to wash out.
+**Fix**: in **Settings → General → Appearance**, raise **Background opacity** to about 0.96 (or set `background_opacity = 0.96` in `config.toml`). A nearly opaque box leaves nothing to wash out.
+
+Disabling MPO system-wide is not recommended: it changes how Windows composites every app. Restarting `dwm.exe` to apply it can also break the monitor driver until the next reboot, which resets colour profiles and DDC/CI tools such as ASUS DisplayWidget Center.
 
 ## Architecture
 

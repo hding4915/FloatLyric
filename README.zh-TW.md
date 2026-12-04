@@ -81,18 +81,11 @@ Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Pyt
 
 ### Lyric Bar 在白色背景上變淺、變糊
 
-這是 Windows 的 **MPO（Multiplane Overlay，多平面疊加）** 造成的，不是 FloatLyric 的問題。MPO 啟動時，顯示卡驅動會改用另一種方式混合半透明的 bar，框就會變淡。有兩種解法：
+這是 Windows 的 **MPO（Multiplane Overlay，多平面疊加）** 造成的，不是 FloatLyric 的問題。MPO 啟動時，顯示卡驅動會改用另一種方式混合半透明的 bar，框就會變淡。
 
-- **關閉 MPO**（用系統管理員身分開 PowerShell 執行；不用重開機，DWM 重啟時畫面會黑一兩秒）：
-  ```powershell
-  New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode -PropertyType DWord -Value 5 -Force; taskkill /f /im dwm.exe
-  ```
-  還原：
-  ```powershell
-  Remove-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode; taskkill /f /im dwm.exe
-  ```
-  關閉 MPO 後，無邊框全螢幕遊戲和播影片時 GPU 負擔與延遲可能稍微增加。大型 Windows 更新可能會把它重設。
-- **不想關 MPO，就提高不透明度**：在 **設定 → 一般 → 外觀** 把 **背景不透明度** 調到 0.96 左右（或在 `config.toml` 設 `background_opacity = 0.96`）。框幾乎不透明，就不會被洗淡。
+**解法**：在 **設定 → 一般 → 外觀** 把 **背景不透明度** 調到 0.96 左右（或在 `config.toml` 設 `background_opacity = 0.96`）。框幾乎不透明，就不會被洗淡。
+
+不建議關閉 MPO：它會改變 Windows 合成所有程式畫面的方式。而且為了套用而強制重啟 `dwm.exe`，可能讓螢幕驅動壞掉直到重開機，色彩設定檔和 ASUS DisplayWidget Center 這類 DDC/CI 工具都會失效。
 
 ## 架構與設計紀錄
 
