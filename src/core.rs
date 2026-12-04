@@ -15,10 +15,21 @@ pub struct Track {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NowPlaying {
     pub track: Track,
+    /// Empty when SMTC reports none. Not part of `Track`: lyrics don't depend on it.
+    pub album: String,
     pub position_ms: i64,
     /// When `position_ms` was true (SMTC LastUpdatedTime), not when we received it.
     pub updated_at_ms: i64,
     pub playing: bool,
+}
+
+/// What the Lyric Bar shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarText {
+    /// `None`: no lyric line yet (or none found), only Track Info.
+    pub lyric: Option<String>,
+    /// Track Info: title · artist, and · album when there is one.
+    pub info: String,
 }
 
 impl NowPlaying {
@@ -308,17 +319,19 @@ impl Core {
     }
 
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
-    pub fn display(&self, now_ms: i64) -> Option<String> {
+    pub fn display(&self, now_ms: i64) -> Option<BarText> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
-        if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
-            return Some(format!("▶ {}", lines[taps.len()].text));
+        let mut info = format!("{} · {}", n.track.title, n.track.artist);
+        if !n.album.is_empty() {
+            info += &format!(" · {}", n.album);
         }
-        let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
-        let line = self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position));
-        Some(match line {
-            Some(l) => l.text.clone(),
-            None => format!("{} – {}", n.track.title, n.track.artist),
-        })
+        let lyric = if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
+            Some(format!("▶ {}", lines[taps.len()].text))
+        } else {
+            let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
+            self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position)).map(|l| l.text.clone())
+        };
+        Some(BarText { lyric, info })
     }
 }
 
@@ -326,13 +339,18 @@ impl Core {
 mod tests {
     use super::*;
 
+    /// The lyric the bar shows, or `[Track Info]` when it shows only Track Info; `None` when hidden.
+    fn shown(core: &Core, now_ms: i64) -> Option<String> {
+        core.display(now_ms).map(|d| d.lyric.unwrap_or(format!("[{}]", d.info)))
+    }
+
     fn track(title: &str) -> Track {
         Track { title: title.into(), artist: "Artist".into(), duration_ms: 200_000 }
     }
 
     /// Spotify playing `title`, at `position_ms` as of `at_ms`.
     fn playing(title: &str, position_ms: i64, at_ms: i64) -> Event {
-        Event::NowPlaying(Some(NowPlaying { track: track(title), position_ms, updated_at_ms: at_ms, playing: true }))
+        Event::NowPlaying(Some(NowPlaying { album: String::new(), track: track(title), position_ms, updated_at_ms: at_ms, playing: true }))
     }
 
     fn lyrics(title: &str) -> Event {
@@ -358,14 +376,14 @@ mod tests {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
-        assert_eq!(core.display(4_700).as_deref(), Some("Song one"));
+        assert_eq!(shown(&core, 4_700).as_deref(), Some("Song one"));
 
         assert_eq!(core.handle(Event::ShiftOffset(500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", 500))]);
-        assert_eq!(core.display(4_700).as_deref(), Some("Song two"), "positive Offset: lines come sooner");
+        assert_eq!(shown(&core, 4_700).as_deref(), Some("Song two"), "positive Offset: lines come sooner");
 
         core.handle(Event::ShiftOffset(-500));
         assert_eq!(core.handle(Event::ShiftOffset(-500)), vec![Effect::SaveLyrics(track("Song"), synced("Song", -500))]);
-        assert_eq!(core.display(5_200).as_deref(), Some("Song one"), "negative Offset: lines come later");
+        assert_eq!(shown(&core, 5_200).as_deref(), Some("Song one"), "negative Offset: lines come later");
     }
 
     #[test]
@@ -373,7 +391,7 @@ mod tests {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(Event::LyricsResolved(track("Song"), Some(synced("Song", 1_000))));
-        assert_eq!(core.display(4_000).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 4_000).as_deref(), Some("Song two"));
     }
 
     #[test]
@@ -384,20 +402,30 @@ mod tests {
         assert_eq!(core.handle(Event::ShiftOffset(500)), vec![], "still looking up");
         core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Plain("words".into()))));
         assert_eq!(core.handle(Event::ShiftOffset(500)), vec![], "Plain Lyrics with Estimated Timing");
-        assert_eq!(core.display(0).as_deref(), Some("words"));
+        assert_eq!(shown(&core, 0).as_deref(), Some("words"));
+    }
+
+    #[test]
+    fn track_info_is_title_artist_and_album_when_reported() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song"));
+        assert_eq!(core.display(1_000), Some(BarText { lyric: Some("Song one".into()), info: "Song · Artist".into() }));
+        core.handle(Event::NowPlaying(Some(NowPlaying { album: "Album".into(), track: track("Song"), position_ms: 0, updated_at_ms: 0, playing: true })));
+        assert_eq!(core.display(1_000).unwrap().info, "Song · Artist · Album");
     }
 
     #[test]
     fn new_track_fetches_lyrics_and_shows_title_artist_meanwhile_and_when_none_found() {
         let mut core = Core::default();
         assert_eq!(core.handle(playing("Song", 0, 0)), vec![Effect::FetchLyrics(track("Song"))]);
-        assert_eq!(core.display(3_000).as_deref(), Some("Song – Artist"));
+        assert_eq!(shown(&core, 3_000).as_deref(), Some("[Song · Artist]"));
 
         // A later report for the same track doesn't fetch again.
         assert_eq!(core.handle(playing("Song", 4_000, 4_000)), vec![]);
 
         core.handle(Event::LyricsResolved(track("Song"), None));
-        assert_eq!(core.display(6_000).as_deref(), Some("Song – Artist"));
+        assert_eq!(shown(&core, 6_000).as_deref(), Some("[Song · Artist]"));
     }
 
     #[test]
@@ -406,10 +434,10 @@ mod tests {
         // Report at wall time 100_000: position 0.
         core.handle(playing("Song", 0, 100_000));
         core.handle(lyrics("Song"));
-        assert_eq!(core.display(100_500).as_deref(), Some("Song – Artist")); // before the first line
-        assert_eq!(core.display(101_000).as_deref(), Some("Song one"));
-        assert_eq!(core.display(105_200).as_deref(), Some("Song two"));
-        assert_eq!(core.display(130_000).as_deref(), Some("Song three"));
+        assert_eq!(shown(&core, 100_500).as_deref(), Some("[Song · Artist]")); // before the first line
+        assert_eq!(shown(&core, 101_000).as_deref(), Some("Song one"));
+        assert_eq!(shown(&core, 105_200).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 130_000).as_deref(), Some("Song three"));
     }
 
     #[test]
@@ -418,9 +446,9 @@ mod tests {
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
         core.handle(playing("Song", 9_500, 2_000)); // seek forward
-        assert_eq!(core.display(2_100).as_deref(), Some("Song three"));
+        assert_eq!(shown(&core, 2_100).as_deref(), Some("Song three"));
         core.handle(playing("Song", 1_200, 3_000)); // seek back
-        assert_eq!(core.display(3_100).as_deref(), Some("Song one"));
+        assert_eq!(shown(&core, 3_100).as_deref(), Some("Song one"));
     }
 
     #[test]
@@ -428,11 +456,11 @@ mod tests {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
-        let paused = NowPlaying { track: track("Song"), position_ms: 4_000, updated_at_ms: 4_000, playing: false };
+        let paused = NowPlaying { album: String::new(), track: track("Song"), position_ms: 4_000, updated_at_ms: 4_000, playing: false };
         core.handle(Event::NowPlaying(Some(paused)));
-        assert_eq!(core.display(60_000).as_deref(), Some("Song one"));
+        assert_eq!(shown(&core, 60_000).as_deref(), Some("Song one"));
         core.handle(playing("Song", 4_000, 70_000)); // resume
-        assert_eq!(core.display(71_000).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 71_000).as_deref(), Some("Song two"));
     }
 
     #[test]
@@ -441,15 +469,15 @@ mod tests {
         core.handle(Event::HideWhenPaused(true));
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
-        assert_eq!(core.display(2_000).as_deref(), Some("Song one"));
-        let paused = NowPlaying { track: track("Song"), position_ms: 4_000, updated_at_ms: 4_000, playing: false };
+        assert_eq!(shown(&core, 2_000).as_deref(), Some("Song one"));
+        let paused = NowPlaying { album: String::new(), track: track("Song"), position_ms: 4_000, updated_at_ms: 4_000, playing: false };
         core.handle(Event::NowPlaying(Some(paused)));
-        assert_eq!(core.display(5_000), None);
+        assert_eq!(shown(&core, 5_000), None);
         core.handle(Event::HideWhenPaused(false)); // turned off in config.toml while paused
-        assert_eq!(core.display(5_000).as_deref(), Some("Song one"));
+        assert_eq!(shown(&core, 5_000).as_deref(), Some("Song one"));
         core.handle(Event::HideWhenPaused(true));
         core.handle(playing("Song", 4_000, 6_000)); // resume
-        assert_eq!(core.display(7_000).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 7_000).as_deref(), Some("Song two"));
     }
 
     #[test]
@@ -457,11 +485,11 @@ mod tests {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(Event::ToggleShown);
-        assert_eq!(core.display(1_000), None);
+        assert_eq!(shown(&core, 1_000), None);
         core.handle(playing("Other", 0, 2_000)); // stays hidden across track changes
-        assert_eq!(core.display(2_000), None);
+        assert_eq!(shown(&core, 2_000), None);
         core.handle(Event::ToggleShown);
-        assert_eq!(core.display(2_000).as_deref(), Some("Other – Artist"));
+        assert_eq!(shown(&core, 2_000).as_deref(), Some("[Other · Artist]"));
     }
 
     #[test]
@@ -470,13 +498,13 @@ mod tests {
         core.handle(playing("A", 0, 0));
         core.handle(lyrics("A"));
         assert_eq!(core.handle(playing("B", 0, 10_000)), vec![Effect::FetchLyrics(track("B"))]);
-        assert_eq!(core.display(12_000).as_deref(), Some("B – Artist"));
+        assert_eq!(shown(&core, 12_000).as_deref(), Some("[B · Artist]"));
 
         core.handle(lyrics("A")); // stale result from an earlier lookup
-        assert_eq!(core.display(12_000).as_deref(), Some("B – Artist"));
+        assert_eq!(shown(&core, 12_000).as_deref(), Some("[B · Artist]"));
 
         core.handle(lyrics("B"));
-        assert_eq!(core.display(12_000).as_deref(), Some("B one"));
+        assert_eq!(shown(&core, 12_000).as_deref(), Some("B one"));
     }
 
     fn plain(title: &str, text: &str) -> Event {
@@ -495,11 +523,11 @@ two
 three
 four
 "));
-        assert_eq!(core.display(0).as_deref(), Some("one"));
-        assert_eq!(core.display(49_999).as_deref(), Some("one"));
-        assert_eq!(core.display(50_000).as_deref(), Some("two"));
-        assert_eq!(core.display(120_000).as_deref(), Some("three"));
-        assert_eq!(core.display(199_000).as_deref(), Some("four"));
+        assert_eq!(shown(&core, 0).as_deref(), Some("one"));
+        assert_eq!(shown(&core, 49_999).as_deref(), Some("one"));
+        assert_eq!(shown(&core, 50_000).as_deref(), Some("two"));
+        assert_eq!(shown(&core, 120_000).as_deref(), Some("three"));
+        assert_eq!(shown(&core, 199_000).as_deref(), Some("four"));
     }
 
     #[test]
@@ -507,8 +535,8 @@ four
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(plain("Song", "  only line  "));
-        assert_eq!(core.display(0).as_deref(), Some("only line"));
-        assert_eq!(core.display(199_000).as_deref(), Some("only line"));
+        assert_eq!(shown(&core, 0).as_deref(), Some("only line"));
+        assert_eq!(shown(&core, 199_000).as_deref(), Some("only line"));
     }
 
     fn one_line(text: &str) -> Lyrics {
@@ -529,11 +557,11 @@ four
             core.handle(Event::CandidatesResolved(track("Song"), found)),
             vec![Effect::SaveLyrics(track("Song"), one_line("second match"))]
         );
-        assert_eq!(core.display(1_000).as_deref(), Some("second match"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("second match"));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), Lyrics::Plain("third match".into()))]);
-        assert_eq!(core.display(1_000).as_deref(), Some("third match"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("third match"));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), one_line("first match"))]);
-        assert_eq!(core.display(1_000).as_deref(), Some("first match"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("first match"));
     }
 
     #[test]
@@ -543,10 +571,10 @@ four
         core.handle(Event::LyricsResolved(track("Song"), Some(one_line("tap-synced by me"))));
         core.handle(Event::NextCandidate);
         core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("online")]));
-        assert_eq!(core.display(1_000).as_deref(), Some("online"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("online"));
         // Wrapping round restores (and re-saves) the user's own lyrics.
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::SaveLyrics(track("Song"), one_line("tap-synced by me"))]);
-        assert_eq!(core.display(1_000).as_deref(), Some("tap-synced by me"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("tap-synced by me"));
     }
 
     #[test]
@@ -557,7 +585,7 @@ four
         core.handle(Event::NextCandidate);
         assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("only one")])), vec![]);
         assert_eq!(core.handle(Event::NextCandidate), vec![]);
-        assert_eq!(core.display(1_000).as_deref(), Some("only one"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("only one"));
     }
 
     #[test]
@@ -567,7 +595,7 @@ four
         core.handle(Event::LyricsResolved(track("Song"), None));
         core.handle(Event::NextCandidate);
         assert_eq!(core.handle(Event::CandidatesResolved(track("Song"), vec![one_line("a")])), vec![Effect::SaveLyrics(track("Song"), one_line("a"))]);
-        assert_eq!(core.display(1_000).as_deref(), Some("a"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("a"));
     }
 
     #[test]
@@ -580,7 +608,7 @@ four
         core.handle(playing("B", 0, 1_000));
         core.handle(Event::LyricsResolved(track("B"), Some(one_line("b1"))));
         assert_eq!(core.handle(Event::CandidatesResolved(track("A"), vec![one_line("a2")])), vec![], "stale search for A");
-        assert_eq!(core.display(1_000).as_deref(), Some("b1"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("b1"));
         assert_eq!(core.handle(Event::NextCandidate), vec![Effect::FetchCandidates(track("B"))]);
     }
 
@@ -590,8 +618,9 @@ four
         core.handle(playing("Song", 0, 0));
         core.handle(plain("Song", "one\ntwo\nthree"));
         core.handle(Event::TapSync);
-        assert_eq!(core.display(0).as_deref(), Some("▶ one"));
-        assert_eq!(core.display(150_000).as_deref(), Some("▶ one"), "waits for a tap, not the clock");
+        assert_eq!(shown(&core, 0).as_deref(), Some("▶ one"));
+        assert_eq!(shown(&core, 150_000).as_deref(), Some("▶ one"), "waits for a tap, not the clock");
+        assert_eq!(core.display(0).unwrap().info, "Song · Artist", "Track Info stays during Tap Sync");
         for t in [1_000, 2_000, 3_000] {
             core.handle(Event::TapNext(t));
         }
@@ -605,11 +634,11 @@ four
         core.handle(plain("Song", "one\ntwo\nthree"));
         core.handle(Event::TapSync);
         assert_eq!(core.handle(Event::TapNext(1_000)), vec![]);
-        assert_eq!(core.display(1_000).as_deref(), Some("▶ two"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("▶ two"));
         core.handle(Event::TapUndo);
-        assert_eq!(core.display(1_000).as_deref(), Some("▶ one"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("▶ one"));
         core.handle(Event::TapUndo); // nothing left to undo
-        assert_eq!(core.display(1_000).as_deref(), Some("▶ one"));
+        assert_eq!(shown(&core, 1_000).as_deref(), Some("▶ one"));
     }
 
     #[test]
@@ -626,8 +655,8 @@ four
             Line { time_ms: 6_000, text: "Song three".into() },
         ];
         assert_eq!(core.handle(Event::TapNext(106_000)), vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced { lines: retimed, offset_ms: 0 })]);
-        assert_eq!(core.display(103_000).as_deref(), Some("Song one"), "back to normal, on the new timing");
-        assert_eq!(core.display(106_500).as_deref(), Some("Song three"));
+        assert_eq!(shown(&core, 103_000).as_deref(), Some("Song one"), "back to normal, on the new timing");
+        assert_eq!(shown(&core, 106_500).as_deref(), Some("Song three"));
     }
 
     #[test]
@@ -638,8 +667,8 @@ four
         core.handle(Event::TapSync);
         let saved = core.handle(Event::TapNext(2_000));
         assert_eq!(saved, vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced { lines: vec![Line { time_ms: 2_000, text: "only".into() }], offset_ms: 0 })]);
-        assert_eq!(core.display(1_500).as_deref(), Some("Song – Artist"), "the old Offset no longer applies");
-        assert_eq!(core.display(2_000).as_deref(), Some("only"));
+        assert_eq!(shown(&core, 1_500).as_deref(), Some("[Song · Artist]"), "the old Offset no longer applies");
+        assert_eq!(shown(&core, 2_000).as_deref(), Some("only"));
     }
 
     #[test]
@@ -650,14 +679,14 @@ four
         core.handle(Event::TapSync);
         core.handle(Event::TapNext(3_000));
         assert_eq!(core.handle(Event::TapSync), vec![]);
-        assert_eq!(core.display(5_500).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 5_500).as_deref(), Some("Song two"));
         assert_eq!(core.handle(Event::TapNext(6_000)), vec![], "taps outside Tap Sync do nothing");
 
         core.handle(Event::TapSync);
         core.handle(Event::TapNext(7_000));
         core.handle(playing("Other", 0, 8_000)); // a track change leaves Tap Sync too
         core.handle(lyrics("Other"));
-        assert_eq!(core.display(9_500).as_deref(), Some("Other one"));
+        assert_eq!(shown(&core, 9_500).as_deref(), Some("Other one"));
     }
 
     #[test]
@@ -668,7 +697,7 @@ four
         core.handle(Event::TapSync);
         core.handle(Event::TapNext(1_000));
         core.handle(plain("Song", "only")); // e.g. a Lyric Extractor or next-candidate result with fewer lines
-        assert_eq!(core.display(2_000).as_deref(), Some("only"));
+        assert_eq!(shown(&core, 2_000).as_deref(), Some("only"));
         assert_eq!(core.handle(Event::TapNext(3_000)), vec![], "Tap Sync was left");
     }
 
@@ -677,7 +706,7 @@ four
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(Event::TapSync); // still looking up
-        assert_eq!(core.display(0).as_deref(), Some("Song – Artist"));
+        assert_eq!(shown(&core, 0).as_deref(), Some("[Song · Artist]"));
     }
 
     #[test]
@@ -697,7 +726,7 @@ four
 
         // The extractor's .lrc arrives like any other lookup result.
         core.handle(lyrics("Song"));
-        assert_eq!(core.display(5_000).as_deref(), Some("Song two"));
+        assert_eq!(shown(&core, 5_000).as_deref(), Some("Song two"));
         assert!(!core.can_generate_lyrics());
 
         core.handle(plain("Song", "one"));
@@ -711,14 +740,14 @@ four
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
         core.handle(Event::NowPlaying(None));
-        assert_eq!(core.display(2_000), None);
+        assert_eq!(shown(&core, 2_000), None);
     }
 
     #[test]
     fn hidden_without_a_spotify_session() {
         let mut core = Core::default();
         core.handle(Event::NowPlaying(None));
-        assert_eq!(core.display(0), None);
+        assert_eq!(shown(&core, 0), None);
     }
 }
 

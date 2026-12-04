@@ -35,6 +35,7 @@ impl Smtc {
                     artist: props.Artist()?.to_string_lossy(),
                     duration_ms: timeline.EndTime()?.whole_millis(),
                 },
+                album: props.AlbumTitle()?.to_string_lossy(),
                 position_ms: timeline.Position()?.whole_millis(),
                 // LastUpdatedTime, not receipt time: measured p95 drift < 1 ms vs 0.24 s (#2).
                 updated_at_ms: timeline.LastUpdatedTime()?.unix_millis(),

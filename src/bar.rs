@@ -8,24 +8,27 @@
 //! the bar; the cursor is polled, so this works while Locked too.
 
 use crate::config::{self, Config, Hotkeys, Position};
+use crate::core::BarText;
 use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_COMBINE_MODE_EXCLUDE, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES, ID2D1StrokeStyle, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -42,7 +45,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HTCAPTION, SetWindowLongPtrW,
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_MOUSEWHEEL, WM_NCHITTEST, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu,
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
@@ -67,6 +70,9 @@ const GEAR_SIZE: f32 = 30.0;
 const GEAR_GAP: f32 = 8.0; // between the box and the gear
 const CHIP_TEXT: &str = "已解鎖・拖曳移動／拉兩側調整寬度";
 const SHADOW_STEPS: u32 = 7; // stacked rings standing in for a blurred shadow
+const INFO_GAP: f32 = 5.0; // between the lyric and Track Info
+const NOTE_GAP: f32 = 6.0; // between ♪ and the Track Info text
+const FADE: f32 = 14.0; // a scrolling Track Info fades out over this much at each edge
 const GRIP: f32 = 10.0; // how far either side of the box's left/right edge drags the width
 
 pub struct LyricBar {
@@ -74,6 +80,7 @@ pub struct LyricBar {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     format: IDWriteTextFormat,
+    info_format: IDWriteTextFormat,
     chip_format: IDWriteTextFormat,
     gear_format: IDWriteTextFormat,
     dashed: ID2D1StrokeStyle,
@@ -89,6 +96,10 @@ pub struct LyricBar {
     hover: Hover,
     /// Where the gear was last drawn (x, y, size); `None` forces a redraw.
     gear_drawn: Option<(i32, i32, i32)>,
+    /// The Track Info the marquee is scrolling, and when it started.
+    marquee: RefCell<(String, Instant)>,
+    /// The last draw left a marquee scrolling, so the bar needs redrawing every frame.
+    scrolling: Cell<bool>,
 }
 
 /// The bar's window around its box: the box centred, with margins, and wide enough for the chip
@@ -219,6 +230,7 @@ impl LyricBar {
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = text_format(&dwrite, config)?;
+            let info_format = info_format(&dwrite, config)?;
 
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dpi = GetDpiForWindow(hwnd) as f32;
@@ -241,6 +253,7 @@ impl LyricBar {
                 hwnd,
                 d2d,
                 format,
+                info_format,
                 chip_format,
                 gear_format,
                 dashed,
@@ -255,6 +268,8 @@ impl LyricBar {
                 gear,
                 hover: Hover::default(),
                 gear_drawn: None,
+                marquee: RefCell::new((String::new(), Instant::now())),
+                scrolling: Cell::new(false),
             })
         }
     }
@@ -262,6 +277,7 @@ impl LyricBar {
     /// Takes font, colour, opacity and position from `config`; the next `show` draws with them.
     pub fn apply(&mut self, config: &Config) -> Result<()> {
         self.format = text_format(&self.dwrite, config)?;
+        self.info_format = info_format(&self.dwrite, config)?;
         self.rgb = config.rgb().unwrap_or([1.0; 3]);
         self.background_opacity = config.background_opacity;
         self.width = config.width;
@@ -417,17 +433,23 @@ impl LyricBar {
     }
 
     /// Shows `text` centred above the bottom of the primary work area, or hides the bar on `None`.
-    pub fn show(&self, text: Option<&str>) -> Result<()> {
+    pub fn show(&self, text: Option<&BarText>) -> Result<()> {
         match text {
             Some(t) => self.draw(t),
             None => unsafe {
+                self.scrolling.set(false);
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 Ok(())
             },
         }
     }
 
-    fn draw(&self, text: &str) -> Result<()> {
+    /// Track Info is scrolling: call `show` every frame (~30 fps) instead of only on change.
+    pub fn scrolling(&self) -> bool {
+        self.scrolling.get()
+    }
+
+    fn draw(&self, text: &BarText) -> Result<()> {
         unsafe {
             let dpi = GetDpiForWindow(self.hwnd) as f32;
             self.target.SetDpi(dpi, dpi); // follows display-scaling changes while running
@@ -435,8 +457,35 @@ impl LyricBar {
             let mut work = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
             let w_dip = self.width.min((work.right - work.left) as f32 * 0.9 / scale);
-            let (layout, text_h) = lyric_layout(&self.dwrite, &self.format, text, w_dip - 2.0 * PAD_X, self.max_lines)?;
-            let h_dip = text_h + 2.0 * PAD_Y;
+            let content_w = w_dip - 2.0 * PAD_X;
+            let lyric = match &text.lyric {
+                Some(l) => Some(lyric_layout(&self.dwrite, &self.format, l, content_w, self.max_lines)?),
+                None => None, // no lyric line: only Track Info
+            };
+            let text_h = lyric.as_ref().map_or(0.0, |(_, h)| h + INFO_GAP);
+
+            // Track Info: ♪, then the text; centred when it fits, else a marquee (or "…" with animations off).
+            let note = self.dwrite.CreateTextLayout(&"\u{266A}".encode_utf16().collect::<Vec<_>>(), &self.info_format, f32::MAX, f32::MAX)?;
+            let info_wide: Vec<u16> = text.info.encode_utf16().collect();
+            let info = self.dwrite.CreateTextLayout(&info_wide, &self.info_format, f32::MAX, f32::MAX)?;
+            let (mut nm, mut im) = (DWRITE_TEXT_METRICS::default(), DWRITE_TEXT_METRICS::default());
+            note.GetMetrics(&mut nm)?;
+            info.GetMetrics(&mut im)?;
+            let room = content_w - nm.width - NOTE_GAP;
+            let fits = im.width <= room;
+            let mut animations = windows::core::BOOL(1);
+            let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut animations as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+            let scroll = !fits && animations.as_bool();
+            self.scrolling.set(scroll);
+            let elapsed_ms = {
+                let mut m = self.marquee.borrow_mut();
+                if m.0 != text.info {
+                    *m = (text.info.clone(), Instant::now()); // a new track starts from the beginning
+                }
+                m.1.elapsed().as_millis() as i64
+            };
+            let info_h = im.height.max(nm.height);
+            let h_dip = text_h + info_h + 2.0 * PAD_Y;
 
             let chip: Vec<u16> = CHIP_TEXT.encode_utf16().collect();
             let chip_layout = self.dwrite.CreateTextLayout(&chip, &self.chip_format, f32::MAX, f32::MAX)?;
@@ -508,7 +557,46 @@ impl LyricBar {
                     t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: chip_rect, radiusX: 10.0, radiusY: 10.0 }, &chip_bg);
                     t.DrawTextLayout(Vector2 { x: cl + 8.0, y: ct + 2.0 }, &chip_layout, &chip_text, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
-                t.DrawTextLayout(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                if let Some((layout, _)) = &lyric {
+                    t.DrawTextLayout(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                }
+
+                let dim = D2D1_COLOR_F { r, g, b, a: 0.62 };
+                let dim_brush = t.CreateSolidColorBrush(&dim, None)?;
+                let iy = top + PAD_Y + text_h;
+                let left = rect.left + PAD_X;
+                if fits {
+                    let nx = left + (content_w - (nm.width + NOTE_GAP + im.width)) / 2.0;
+                    t.DrawTextLayout(Vector2 { x: nx, y: iy }, &note, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    t.DrawTextLayout(Vector2 { x: nx + nm.width + NOTE_GAP, y: iy }, &info, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    return Ok(());
+                }
+                t.DrawTextLayout(Vector2 { x: left, y: iy }, &note, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                let (ml, mr) = (left + nm.width + NOTE_GAP, rect.right - PAD_X);
+                if !scroll {
+                    let cut = self.dwrite.CreateTextLayout(&info_wide, &self.info_format, room, f32::MAX)?; // trimmed with "…"
+                    t.DrawTextLayout(Vector2 { x: ml, y: iy }, &cut, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    return Ok(());
+                }
+                // Faded edges: the text is painted with a brush that is transparent at both ends of the marquee.
+                let clear = D2D1_COLOR_F { a: 0.0, ..dim };
+                let f = FADE / (mr - ml);
+                let stops = t.CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP { position: 0.0, color: clear },
+                        D2D1_GRADIENT_STOP { position: f, color: dim },
+                        D2D1_GRADIENT_STOP { position: 1.0 - f, color: dim },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: clear },
+                    ],
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: ml, y: 0.0 }, endPoint: Vector2 { x: mr, y: 0.0 } };
+                let faded = t.CreateLinearGradientBrush(&props, None, &stops)?;
+                let overflow = im.width + 2.0 * FADE - room; // the text starts and ends a fade's width inside the edges
+                t.PushAxisAlignedClip(&D2D_RECT_F { left: ml, top: iy, right: mr, bottom: iy + info_h }, D2D1_ANTIALIAS_MODE_ALIASED);
+                t.DrawTextLayout(Vector2 { x: ml + FADE - marquee_offset(overflow, elapsed_ms), y: iy }, &info, &faded, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                t.PopAxisAlignedClip();
                 Ok(())
             })?;
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -625,6 +713,30 @@ fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
 pub fn report_error(text: &str) {
     eprintln!("{text}");
     message(text, MB_OK | MB_ICONWARNING);
+}
+
+const MARQUEE_PAUSE_MS: i64 = 2000;
+const MARQUEE_SPEED: f32 = 30.0; // DIPs a second
+
+/// How far a marquee `overflow` DIPs too wide has scrolled `elapsed_ms` after it started:
+/// still for `MARQUEE_PAUSE_MS`, scrolls to the end, still again, then restarts.
+fn marquee_offset(overflow: f32, elapsed_ms: i64) -> f32 {
+    let scroll_ms = (overflow / MARQUEE_SPEED * 1000.0) as i64;
+    let t = elapsed_ms % (2 * MARQUEE_PAUSE_MS + scroll_ms);
+    ((t - MARQUEE_PAUSE_MS).clamp(0, scroll_ms) as f32 * MARQUEE_SPEED / 1000.0).min(overflow)
+}
+
+/// Track Info: the lyric's font, smaller and regular weight, one line, cut with "…" when given a width.
+fn info_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let font: Vec<u16> = config.font.encode_utf16().chain([0]).collect();
+        let size = (config.font_size * 0.55).max(config::MIN_FONT_SIZE); // 12 to 22 in the design
+        let format = dwrite.CreateTextFormat(PCWSTR(font.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format)?;
+        format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
+        Ok(format)
+    }
 }
 
 /// `text` wrapped to `width` DIPs, at most `max_lines` lines (the last one cut with "…"), and its height.
@@ -814,6 +926,18 @@ mod tests {
         assert!((lines(&long, 3) / one - 3.0).abs() < 0.1);
         assert!((lines(&long, 1) / one - 1.0).abs() < 0.1);
         assert!((lines(&long, 5) / one - 5.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn marquee_pauses_scrolls_to_the_end_pauses_and_restarts() {
+        // 60 DIPs of overflow at 30 DIP/s: 2 s still, 2 s scrolling, 2 s at the end
+        assert_eq!(marquee_offset(60.0, 0), 0.0);
+        assert_eq!(marquee_offset(60.0, 1_999), 0.0);
+        assert_eq!(marquee_offset(60.0, 3_000), 30.0);
+        assert_eq!(marquee_offset(60.0, 4_000), 60.0);
+        assert_eq!(marquee_offset(60.0, 5_999), 60.0);
+        assert_eq!(marquee_offset(60.0, 6_000), 0.0);
+        assert_eq!(marquee_offset(60.0, 9_000), 30.0);
     }
 
     #[test]

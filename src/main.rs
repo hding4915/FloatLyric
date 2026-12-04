@@ -126,7 +126,7 @@ where
     let mut core = Core::default();
     core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
     lyric_bar.register_hotkeys(&config.config.hotkeys);
-    let mut shown: Option<Option<String>> = None; // None until the first display is drawn, or after a style change
+    let mut shown: Option<Option<core::BarText>> = None; // None until the first display is drawn, or after a style change
     loop {
         let mut restyle = config.changed_on_disk();
         let mut events = Vec::new();
@@ -231,14 +231,15 @@ to
             }
         }
         let now = core.display(now_ms());
-        if shown.as_ref() != Some(&now) {
-            match lyric_bar.show(now.as_deref()) {
+        if shown.as_ref() != Some(&now) || lyric_bar.scrolling() {
+            match lyric_bar.show(now.as_ref()) {
                 Ok(()) => shown = Some(now),
                 Err(e) => eprintln!("Lyric Bar draw failed: {e}"), // retried next tick
             }
         }
         lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
-        std::thread::sleep(Duration::from_millis(100));
+        // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was
+        std::thread::sleep(Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
     }
 }
 
