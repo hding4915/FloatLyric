@@ -5,7 +5,7 @@
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
-use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, smtc::Smtc, startup};
+use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::NetEase, smtc::Smtc, startup};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +23,7 @@ fn main() -> windows::core::Result<()> {
     }
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    run(Smtc::new()?, &[&Lrclib], lyric_bar, config);
+    run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config);
     Ok(())
 }
 
