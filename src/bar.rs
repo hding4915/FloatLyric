@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_COMBINE_MODE_EXCLUDE, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES, ID2D1StrokeStyle, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowPos, TranslateMessage, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, HTLEFT, HTRIGHT, WM_CAPTURECHANGED, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 // Style A, docs/design/lyric-bar-mockup.html. All sizes in DIPs.
@@ -600,45 +600,62 @@ impl LyricBar {
                     t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: chip_rect, radiusX: 10.0, radiusY: 10.0 }, &chip_bg);
                     t.DrawTextLayout(Vector2 { x: cl + 8.0, y: ct + 2.0 }, &chip_layout, &chip_text, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
+                // A soft shadow under the text (copies drawn a little down, faint) keeps it readable over
+                // whatever shows through the translucent box without blurring small glyphs like an outline.
+                let shadowed = |at: Vector2, layout: &IDWriteTextLayout, brush: &ID2D1Brush, shadow: &ID2D1Brush, offsets: &[(f32, f32)], options| {
+                    for (dx, dy) in offsets {
+                        t.DrawTextLayout(Vector2 { x: at.x + dx, y: at.y + dy }, layout, shadow, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    }
+                    t.DrawTextLayout(at, layout, brush, options);
+                };
+                let shadow = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.3 };
                 if let Some((layout, _)) = &lyric {
-                    t.DrawTextLayout(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    let shadow_brush = t.CreateSolidColorBrush(&shadow, None)?;
+                    let soft = [(-0.5, 0.5), (0.5, 0.5), (0.0, 1.0), (0.0, 1.5)];
+                    shadowed(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, layout, &fg.cast()?, &shadow_brush.cast()?, &soft, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
 
-                let dim = D2D1_COLOR_F { r, g, b, a: 0.62 };
-                let dim_brush = t.CreateSolidColorBrush(&dim, None)?;
+                // Track Info is small: nearly opaque text and one crisp 1-DIP shadow, not a dimmed colour.
+                let dim = D2D1_COLOR_F { r, g, b, a: 0.85 };
+                let info_shadow = D2D1_COLOR_F { a: 0.85, ..shadow };
+                let dim_brush: ID2D1Brush = t.CreateSolidColorBrush(&dim, None)?.cast()?;
+                let shadow_brush: ID2D1Brush = t.CreateSolidColorBrush(&info_shadow, None)?.cast()?;
+                let info_text = |at: Vector2, layout: &IDWriteTextLayout, brush: &ID2D1Brush, shadow: &ID2D1Brush| shadowed(at, layout, brush, shadow, &[(0.0, 1.0)], D2D1_DRAW_TEXT_OPTIONS_NONE);
                 let iy = top + PAD_Y + text_h;
                 let left = rect.left + PAD_X;
                 if fits {
                     let nx = left + (content_w - (nm.width + NOTE_GAP + im.width)) / 2.0;
-                    t.DrawTextLayout(Vector2 { x: nx, y: iy }, &note, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    t.DrawTextLayout(Vector2 { x: nx + nm.width + NOTE_GAP, y: iy }, &info, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    info_text(Vector2 { x: nx, y: iy }, &note, &dim_brush, &shadow_brush);
+                    info_text(Vector2 { x: nx + nm.width + NOTE_GAP, y: iy }, &info, &dim_brush, &shadow_brush);
                     return Ok(());
                 }
-                t.DrawTextLayout(Vector2 { x: left, y: iy }, &note, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                info_text(Vector2 { x: left, y: iy }, &note, &dim_brush, &shadow_brush);
                 let (ml, mr) = (left + nm.width + NOTE_GAP, rect.right - PAD_X);
                 if !scroll {
                     let cut = self.dwrite.CreateTextLayout(&info_wide, &self.info_format, room, f32::MAX)?; // trimmed with "…"
-                    t.DrawTextLayout(Vector2 { x: ml, y: iy }, &cut, &dim_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    info_text(Vector2 { x: ml, y: iy }, &cut, &dim_brush, &shadow_brush);
                     return Ok(());
                 }
-                // Faded edges: the text is painted with a brush that is transparent at both ends of the marquee.
-                let clear = D2D1_COLOR_F { a: 0.0, ..dim };
+                // Faded edges: the text (and its outline) is painted with brushes transparent at both ends of the marquee.
                 let f = FADE / (mr - ml);
-                let stops = t.CreateGradientStopCollection(
-                    &[
-                        D2D1_GRADIENT_STOP { position: 0.0, color: clear },
-                        D2D1_GRADIENT_STOP { position: f, color: dim },
-                        D2D1_GRADIENT_STOP { position: 1.0 - f, color: dim },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: clear },
-                    ],
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                )?;
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: ml, y: 0.0 }, endPoint: Vector2 { x: mr, y: 0.0 } };
-                let faded = t.CreateLinearGradientBrush(&props, None, &stops)?;
+                let fade = |c: D2D1_COLOR_F| -> Result<ID2D1Brush> {
+                    let clear = D2D1_COLOR_F { a: 0.0, ..c };
+                    let stops = t.CreateGradientStopCollection(
+                        &[
+                            D2D1_GRADIENT_STOP { position: 0.0, color: clear },
+                            D2D1_GRADIENT_STOP { position: f, color: c },
+                            D2D1_GRADIENT_STOP { position: 1.0 - f, color: c },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: clear },
+                        ],
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    )?;
+                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { x: ml, y: 0.0 }, endPoint: Vector2 { x: mr, y: 0.0 } };
+                    t.CreateLinearGradientBrush(&props, None, &stops)?.cast()
+                };
                 let overflow = im.width + 2.0 * FADE - room; // the text starts and ends a fade's width inside the edges
                 t.PushAxisAlignedClip(&D2D_RECT_F { left: ml, top: iy, right: mr, bottom: iy + info_h }, D2D1_ANTIALIAS_MODE_ALIASED);
-                t.DrawTextLayout(Vector2 { x: ml + FADE - marquee_offset(overflow, elapsed_ms), y: iy }, &info, &faded, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                info_text(Vector2 { x: ml + FADE - marquee_offset(overflow, elapsed_ms), y: iy }, &info, &fade(dim)?, &fade(info_shadow)?);
                 t.PopAxisAlignedClip();
                 Ok(())
             })?;
