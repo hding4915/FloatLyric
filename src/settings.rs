@@ -453,6 +453,7 @@ impl Ui {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
+                hIcon: bar::app_icon(instance.into())?,
                 lpszClassName: class,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 ..Default::default()

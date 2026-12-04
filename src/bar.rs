@@ -17,7 +17,7 @@ use std::time::Instant;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
@@ -49,7 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu,
-    GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
+    GetCursorPos, HICON, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
     MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TranslateMessage, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, HTLEFT, HTRIGHT, WM_CAPTURECHANGED, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
@@ -239,11 +239,11 @@ impl LyricBar {
                 Some(instance.into()),
                 None,
             )?;
-            // shortcut: stock icon and no re-add after Explorer restarts (TaskbarCreated); add both if missed.
+            // shortcut: no re-add after Explorer restarts (TaskbarCreated); add if missed.
             let mut tray = tray_data(hwnd);
             tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             tray.uCallbackMessage = WM_TRAY;
-            tray.hIcon = LoadIconW(None, IDI_APPLICATION)?;
+            tray.hIcon = app_icon(instance.into())?;
             for (d, c) in tray.szTip.iter_mut().zip("FloatLyric".encode_utf16()) {
                 *d = c;
             }
@@ -699,6 +699,11 @@ impl Drop for LyricBar {
             let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(self.hwnd)); // else a dead icon stays until hovered
         }
     }
+}
+
+/// Loads the embedded app icon (resource ID 1 from `build.rs`), falling back to the stock icon.
+pub(crate) fn app_icon(instance: HINSTANCE) -> Result<HICON> {
+    unsafe { LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1))).or_else(|_| LoadIconW(None, IDI_APPLICATION)) }
 }
 
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
