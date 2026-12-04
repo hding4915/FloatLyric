@@ -33,7 +33,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::UI::Controls::SetWindowTheme;
+use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, SetWindowTheme};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -481,7 +481,7 @@ impl Ui {
             let editor = edit(multiline, 1)?;
             let seconds = edit(WINDOW_STYLE(ES_AUTOHSCROLL as u32), 2)?;
             let colour = edit(WINDOW_STYLE(ES_AUTOHSCROLL as u32), 3)?;
-            SendMessageW(editor, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(0)), None); // no 32K cap on long lyrics
+            SendMessageW(editor, EM_LIMITTEXT, Some(WPARAM(0)), None); // no 32K cap on long lyrics
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             // Software, as for the Lyric Bar (ADR 0001): a hardware target loads the GPU driver.
@@ -626,12 +626,12 @@ impl Ui {
     }
 
     fn editor_modified(&self) -> bool {
-        unsafe { SendMessageW(self.edit(Ed::Editor), 0x00B8 /* EM_GETMODIFY */, None, None).0 != 0 }
+        unsafe { SendMessageW(self.edit(Ed::Editor), EM_GETMODIFY, None, None).0 != 0 }
     }
 
     fn set_editor(&mut self, lyrics: Option<Lyrics>) {
         self.set_text(Ed::Editor, &lyrics.as_ref().map(Lyrics::to_lrc).unwrap_or_default());
-        unsafe { SendMessageW(self.edit(Ed::Editor), 0x00B9 /* EM_SETMODIFY */, Some(WPARAM(0)), None) };
+        unsafe { SendMessageW(self.edit(Ed::Editor), EM_SETMODIFY, Some(WPARAM(0)), None) };
         self.editor_seen = lyrics;
         self.edit_error = None;
     }
@@ -1065,7 +1065,7 @@ impl Ui {
                     Err((n, line)) => self.edit_error = Some(self.lang.f(S::BadLine, &[&n, &line])),
                     Ok(()) => {
                         self.editor_seen = Lyrics::from_lrc(&text);
-                        unsafe { SendMessageW(self.edit(Ed::Editor), 0x00B9, Some(WPARAM(0)), None) };
+                        unsafe { SendMessageW(self.edit(Ed::Editor), EM_SETMODIFY, Some(WPARAM(0)), None) };
                         self.edit_error = None;
                         push(Input::SaveLyrics(track, text));
                     }
@@ -1512,8 +1512,8 @@ impl L<'_> {
         let n = text.lines().position(|l| lrc::parse(l).first().is_some_and(|p| p.time_ms == time))?;
         let editor = self.ui.edit(Ed::Editor);
         unsafe {
-            let index = SendMessageW(editor, 0x00BB /* EM_LINEINDEX */, Some(WPARAM(n)), None).0;
-            let pos = SendMessageW(editor, 0x00D6 /* EM_POSFROMCHAR */, Some(WPARAM(index as usize)), None).0;
+            let index = SendMessageW(editor, EM_LINEINDEX, Some(WPARAM(n)), None).0;
+            let pos = SendMessageW(editor, EM_POSFROMCHAR, Some(WPARAM(index as usize)), None).0;
             if pos == -1 {
                 return None;
             }
