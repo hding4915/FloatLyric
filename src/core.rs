@@ -94,7 +94,7 @@ pub struct Candidate {
     pub lyrics: Lyrics,
 }
 
-/// Port: online lyrics search (LRCLIB). Blocking; the shell runs it off the main loop.
+/// Port: one online lyrics source (LRCLIB, NetEase). Blocking; the shell runs it off the main loop.
 pub trait LyricSource {
     /// `artist: None` searches by title only. Results without any lyrics are left out.
     fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate>;
@@ -106,15 +106,17 @@ pub trait LyricStore {
     fn save(&self, track: &Track, lyrics: &Lyrics);
 }
 
-/// The lookup order: Local Lyrics; else LRCLIB by raw title + artist, by cleaned title + artist,
-/// then by cleaned title alone (exact title match only, since SMTC artist credits often differ
-/// from LRCLIB's). Duration must match within 2 s. Synced beats Plain; what's found is cached.
-pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource) -> Option<Lyrics> {
+/// The lookup order: Local Lyrics; else each source in turn (LRCLIB, then NetEase) by raw title +
+/// artist, by cleaned title + artist, then by cleaned title alone (exact title match only, since SMTC
+/// artist credits often differ from the source's). Duration must match within 2 s. Synced from any
+/// source beats Plain, so a later source is searched only when no earlier one had Synced Lyrics.
+/// What's found is cached.
+pub fn lookup<S: LyricSource + ?Sized>(track: &Track, store: &impl LyricStore, sources: &[&S]) -> Option<Lyrics> {
     if let Some(local) = store.load(track) {
         return Some(local);
     }
     let mut plain = None;
-    for lyrics in matches(track, source) {
+    for lyrics in matches(track, sources) {
         match lyrics {
             Lyrics::Synced { .. } => {
                 store.save(track, &lyrics);
@@ -129,10 +131,10 @@ pub fn lookup(track: &Track, store: &impl LyricStore, source: &impl LyricSource)
     plain
 }
 
-/// Every LRCLIB match `lookup` would accept, best first (Synced before Plain), without duplicates.
+/// Every match `lookup` would accept, best first (Synced before Plain), without duplicates.
 /// Runs all the searches, so only call it when the user asks for the next candidate.
-pub fn candidates(track: &Track, source: &impl LyricSource) -> Vec<Lyrics> {
-    let (mut found, plain): (Vec<_>, Vec<_>) = matches(track, source).partition(|l| matches!(l, Lyrics::Synced { .. }));
+pub fn candidates<S: LyricSource + ?Sized>(track: &Track, sources: &[&S]) -> Vec<Lyrics> {
+    let (mut found, plain): (Vec<_>, Vec<_>) = matches(track, sources).partition(|l| matches!(l, Lyrics::Synced { .. }));
     found.extend(plain);
     let mut unique = Vec::new();
     for l in found {
@@ -143,9 +145,14 @@ pub fn candidates(track: &Track, source: &impl LyricSource) -> Vec<Lyrics> {
     unique
 }
 
-/// The searches of the lookup order, run lazily, yielding lyrics whose duration (and, for the
-/// title-only search, exact title) match.
-fn matches<'a>(track: &'a Track, source: &'a impl LyricSource) -> impl Iterator<Item = Lyrics> + 'a {
+/// The searches of the lookup order, source by source, run lazily.
+fn matches<'a, S: LyricSource + ?Sized>(track: &'a Track, sources: &'a [&'a S]) -> impl Iterator<Item = Lyrics> + 'a {
+    sources.iter().flat_map(move |source| source_matches(track, *source))
+}
+
+/// One source's searches, yielding lyrics whose duration (and, for the title-only search, exact
+/// title) match.
+fn source_matches<'a, S: LyricSource + ?Sized>(track: &'a Track, source: &'a S) -> impl Iterator<Item = Lyrics> + 'a {
     let cleaned = clean_title(&track.title);
     let mut searches = vec![(track.title.as_str(), Some(track.artist.as_str()))];
     if cleaned != track.title {
@@ -869,7 +876,7 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, synced("online"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("dropped by the user")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("dropped by the user")));
         assert!(lrclib.searches.borrow().is_empty());
     }
 
@@ -880,8 +887,8 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 201_500, synced("online"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("online")));
-        assert_eq!(lookup(&track("Song"), &store, &lrclib), Some(synced("online")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("online")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("online")));
         assert_eq!(lrclib.searches.borrow().len(), 1);
     }
 
@@ -894,7 +901,7 @@ mod lookup_tests {
             ])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &lrclib), Some(synced("this version")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib]), Some(synced("this version")));
     }
 
     #[test]
@@ -904,7 +911,7 @@ mod lookup_tests {
             ..Default::default()
         };
         let t = track("Song (feat. Someone) - Remastered 2011");
-        assert_eq!(lookup(&t, &FakeStore::default(), &lrclib), Some(synced("cleaned hit")));
+        assert_eq!(lookup(&t, &FakeStore::default(), &[&lrclib]), Some(synced("cleaned hit")));
         assert_eq!(
             lrclib.searches.borrow()[..2],
             [("Song (feat. Someone) - Remastered 2011".into(), Some("Artist".into())), ("Song".into(), Some("Artist".into()))]
@@ -920,13 +927,13 @@ mod lookup_tests {
             ])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song - Live"), &FakeStore::default(), &lrclib), Some(synced("same title, other artist credit")));
+        assert_eq!(lookup(&track("Song - Live"), &FakeStore::default(), &[&lrclib]), Some(synced("same title, other artist credit")));
 
         let only_similar = FakeLrclib {
             answers: vec![(("Song", None), vec![candidate("Song (Chinese version)", 200_000, synced("wrong song"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &only_similar), None);
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&only_similar]), None);
     }
 
     #[test]
@@ -936,7 +943,7 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, Lyrics::Plain("words".into()))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &plain_only), Some(Lyrics::Plain("words".into())));
+        assert_eq!(lookup(&track("Song"), &store, &[&plain_only]), Some(Lyrics::Plain("words".into())));
         assert_eq!(store.load(&track("Song")), Some(Lyrics::Plain("words".into())), "Plain Lyrics are cached too");
 
         let synced_later = FakeLrclib {
@@ -946,7 +953,7 @@ mod lookup_tests {
             ],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &synced_later), Some(synced("timed")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&synced_later]), Some(synced("timed")));
     }
 
     #[test]
@@ -962,13 +969,30 @@ mod lookup_tests {
             ],
             ..Default::default()
         };
-        assert_eq!(candidates(&track("Song"), &lrclib), vec![synced("one"), synced("two"), Lyrics::Plain("words".into())]);
+        assert_eq!(candidates(&track("Song"), &[&lrclib]), vec![synced("one"), synced("two"), Lyrics::Plain("words".into())]);
+    }
+
+    #[test]
+    fn a_later_source_is_searched_only_when_earlier_ones_have_no_synced_lyrics() {
+        let answer = |lyrics| FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, lyrics)])],
+            ..Default::default()
+        };
+        let (lrclib, netease) = (answer(synced("lrclib")), answer(synced("netease")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]), Some(synced("lrclib")));
+        assert!(netease.searches.borrow().is_empty());
+
+        let (lrclib, netease) = (answer(Lyrics::Plain("words".into())), answer(synced("netease")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]), Some(synced("netease")));
+
+        let (none, netease) = (FakeLrclib::default(), answer(Lyrics::Plain("netease words".into())));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&none, &netease]), Some(Lyrics::Plain("netease words".into())));
     }
 
     #[test]
     fn nothing_found_caches_nothing() {
         let store = FakeStore::default();
-        assert_eq!(lookup(&track("Song"), &store, &FakeLrclib::default()), None);
+        assert_eq!(lookup(&track("Song"), &store, &[&FakeLrclib::default()]), None);
         assert_eq!(store.load(&track("Song")), None);
     }
 

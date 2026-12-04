@@ -23,7 +23,7 @@ fn main() -> windows::core::Result<()> {
     }
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    run(Smtc::new()?, Lrclib, lyric_bar, config);
+    run(Smtc::new()?, &[&Lrclib], lyric_bar, config);
     Ok(())
 }
 
@@ -138,11 +138,8 @@ fn lyrics_folder(config: &Config) -> LyricsFolder {
     }
 }
 
-fn run<L>(media: impl MediaSource, source: L, mut lyric_bar: LyricBar, mut config: ConfigFile)
-where
-    L: LyricSource + Send + Sync + 'static,
-{
-    let source = Arc::new(source);
+/// `sources`: the online LyricSources in lookup order.
+fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile) {
     let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
     let mut core = Core::default();
@@ -245,16 +242,16 @@ to
             for effect in core.handle(event) {
                 match effect {
                     Effect::FetchLyrics(track) => {
-                        let (tx, store, source) = (tx.clone(), store.clone(), source.clone());
+                        let (tx, store) = (tx.clone(), store.clone());
                         std::thread::spawn(move || {
-                            let found = core::lookup(&track, &*store, &*source);
+                            let found = core::lookup(&track, &*store, sources);
                             let _ = tx.send(Event::LyricsResolved(track, found));
                         });
                     }
                     Effect::FetchCandidates(track) => {
-                        let (tx, source) = (tx.clone(), source.clone());
+                        let tx = tx.clone();
                         std::thread::spawn(move || {
-                            let found = core::candidates(&track, &*source);
+                            let found = core::candidates(&track, sources);
                             let _ = tx.send(Event::CandidatesResolved(track, found));
                         });
                     }
