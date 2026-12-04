@@ -28,13 +28,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def require_cuda() -> None:
     import torch  # heavy; imported only once arguments are valid
 
-    if not torch.cuda.is_available():
-        raise Failure("CUDA unavailable")
+    try:  # a real kernel launch, so a build without this GPU's kernels fails here too
+        torch.ones(1, device="cuda").add_(1).item()
+    except (AssertionError, RuntimeError) as error:
+        raise Failure("CUDA unavailable") from error
 
 
 def run(args: argparse.Namespace) -> None:
     if not args.lyrics.is_file():
-        raise Failure(f"Lyrics file not found: {args.lyrics}")
+        raise Failure(f"Plain Lyrics file not found: {args.lyrics}")
     require_cuda()
     try:
         audio = fetch_official_audio(args.artist, args.title, args.duration)
@@ -50,8 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         run(args)
-    except Failure as error:
-        print(" ".join(str(error).split()), file=sys.stderr)  # keep it to one line
+    except Exception as error:  # anything, even a bug, ends as one line: FloatLyric shows all of stderr
+        reason = str(error) if isinstance(error, Failure) else f"{type(error).__name__}: {error}"
+        print(" ".join(reason.split()), file=sys.stderr)
         return 1
     return 0
 

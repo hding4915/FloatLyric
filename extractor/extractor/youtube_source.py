@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from .search import pick_official
+from .search import MAX_DURATION_GAP, pick_official
 
 # Pinned so an upgrade is reviewed rather than silently changing the fetched executable.
 DENO_VERSION = "v2.9.5"
@@ -166,6 +166,13 @@ def _reject_live(info: Mapping[str, Any], _incomplete: bool = False) -> str | No
     return None
 
 
+class _SilentLogger:
+    """yt-dlp still prints ERROR lines for skipped search results under quiet; failures reach us as exceptions."""
+
+    def debug(self, _msg: str) -> None: ...
+    info = warning = error = debug
+
+
 def _base_options(deno_path: Path) -> dict[str, Any]:
     return {
         "js_runtimes": {"deno": {"path": str(deno_path)}},
@@ -173,6 +180,7 @@ def _base_options(deno_path: Path) -> dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
+        "logger": _SilentLogger(),
     }
 
 
@@ -206,7 +214,7 @@ def fetch_official_audio(
         raise YouTubeSourceError(f"YouTube search failed: {error}") from error
     picked = pick_official((found or {}).get("entries") or [], artist, duration)
     if picked is None:
-        raise YouTubeSourceError(f"No official YouTube audio for \"{artist} - {title}\" within 2 s of {duration:g} s")
+        raise YouTubeSourceError(f"No official YouTube audio for \"{artist} - {title}\" within {MAX_DURATION_GAP:g} s of {duration:g} s")
 
     video_id = str(picked["id"])
     video_dir = root / "media" / "youtube" / video_id
