@@ -1,7 +1,7 @@
 # FloatLyric Glossary
 
 ## Lyric Bar
-The always-on-top window that shows the current lyric line, with the Track Info line under it. The user sets its width. A lyric line wider than that wraps, up to 3 lines, and the height follows. The user can drag it anywhere.
+The always-on-top window that shows the current lyric line, with the Track Info line under it. The user sets its width. A lyric line wider than that wraps, up to a set number of lines (3 by default), and the height follows. The user can drag it anywhere.
 _Avoid_: overlay, floating window, widget
 
 ## Track Info

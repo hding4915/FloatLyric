@@ -82,6 +82,7 @@ pub struct LyricBar {
     background_opacity: f32,
     /// The box's width in DIPs.
     width: f32,
+    max_lines: u32,
     position: Option<Position>,
     locked: bool,
     gear: HWND,
@@ -248,6 +249,7 @@ impl LyricBar {
                 rgb: config.rgb().unwrap_or([1.0; 3]),
                 background_opacity: config.background_opacity,
                 width: config.width,
+                max_lines: config.max_lines,
                 position: config.position,
                 locked: true,
                 gear,
@@ -263,6 +265,7 @@ impl LyricBar {
         self.rgb = config.rgb().unwrap_or([1.0; 3]);
         self.background_opacity = config.background_opacity;
         self.width = config.width;
+        self.max_lines = config.max_lines;
         self.gear_drawn = None; // the gear shares the box's opacity
         self.position = config.position;
         Ok(())
@@ -432,7 +435,7 @@ impl LyricBar {
             let mut work = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
             let w_dip = self.width.min((work.right - work.left) as f32 * 0.9 / scale);
-            let (layout, text_h) = lyric_layout(&self.dwrite, &self.format, text, w_dip - 2.0 * PAD_X)?;
+            let (layout, text_h) = lyric_layout(&self.dwrite, &self.format, text, w_dip - 2.0 * PAD_X, self.max_lines)?;
             let h_dip = text_h + 2.0 * PAD_Y;
 
             let chip: Vec<u16> = CHIP_TEXT.encode_utf16().collect();
@@ -624,10 +627,8 @@ pub fn report_error(text: &str) {
     message(text, MB_OK | MB_ICONWARNING);
 }
 
-const MAX_LINES: usize = 3;
-
-/// `text` wrapped to `width` DIPs, at most `MAX_LINES` lines (the last one cut with "…"), and its height.
-fn lyric_layout(dwrite: &IDWriteFactory, format: &IDWriteTextFormat, text: &str, width: f32) -> Result<(IDWriteTextLayout, f32)> {
+/// `text` wrapped to `width` DIPs, at most `max_lines` lines (the last one cut with "…"), and its height.
+fn lyric_layout(dwrite: &IDWriteFactory, format: &IDWriteTextFormat, text: &str, width: f32, max_lines: u32) -> Result<(IDWriteTextLayout, f32)> {
     unsafe {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let layout = dwrite.CreateTextLayout(&wide, format, width, f32::MAX)?;
@@ -635,7 +636,7 @@ fn lyric_layout(dwrite: &IDWriteFactory, format: &IDWriteTextFormat, text: &str,
         let _ = layout.GetLineMetrics(None, &mut count); // fails with "buffer too small", giving the count
         let mut lines = vec![DWRITE_LINE_METRICS::default(); count as usize];
         layout.GetLineMetrics(Some(&mut lines), &mut count)?;
-        let height = lines.iter().take(MAX_LINES).map(|l| l.height).sum();
+        let height = lines.iter().take(max_lines as usize).map(|l| l.height).sum();
         layout.SetMaxHeight(height)?; // past it, the trimming set in `text_format` ends the last line with "…"
         Ok((layout, height))
     }
@@ -797,19 +798,22 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_wrap_to_at_most_three_lines() {
+    fn long_lines_wrap_to_at_most_max_lines() {
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
         let format = text_format(&dwrite, &Config::default()).unwrap();
-        let lines = |text: &str| {
-            let (layout, height) = lyric_layout(&dwrite, &format, text, 300.0).unwrap();
+        let lines = |text: &str, max_lines| {
+            let (layout, height) = lyric_layout(&dwrite, &format, text, 300.0, max_lines).unwrap();
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe { layout.GetMetrics(&mut m) }.unwrap();
             assert!(m.height <= height + 0.5, "drawn text ({}) taller than the box ({height})", m.height);
             height
         };
-        let one = lines("短"); // CJK fallback fonts have taller lines than Segoe UI
-        assert!((lines("一二三四五六七八九十一二三四五六七八九十") / one - 2.0).abs() < 0.1);
-        assert!((lines(&"很長的歌詞".repeat(100)) / one - 3.0).abs() < 0.1);
+        let one = lines("短", 3); // CJK fallback fonts have taller lines than Segoe UI
+        assert!((lines("一二三四五六七八九十一二三四五六七八九十", 3) / one - 2.0).abs() < 0.1);
+        let long = "很長的歌詞".repeat(100);
+        assert!((lines(&long, 3) / one - 3.0).abs() < 0.1);
+        assert!((lines(&long, 1) / one - 1.0).abs() < 0.1);
+        assert!((lines(&long, 5) / one - 5.0).abs() < 0.1);
     }
 
     #[test]

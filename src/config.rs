@@ -18,6 +18,8 @@ pub struct Config {
     pub background_opacity: f32,
     /// The Lyric Bar's width in DIPs; longer lines wrap. Dragging its side handles while Unlocked changes it.
     pub width: f32,
+    /// A lyric line wraps to at most this many lines; past it the last one ends with "…".
+    pub max_lines: u32,
     /// The Lyric Extractor program. Unset: no "generate lyrics for this track" in the Menu.
     pub lyric_extractor: Option<PathBuf>,
     /// Where the Lyric Bar was dragged to: its top centre, in screen pixels. Unset: above the taskbar.
@@ -61,6 +63,7 @@ impl Default for Config {
             color: "#FFFFFF".into(),
             background_opacity: 0.62,
             width: 640.0,
+            max_lines: 3,
             lyric_extractor: None,
             position: None,
             lyrics_folder: None,
@@ -89,6 +92,7 @@ pub const MAX_FONT_SIZE: f32 = 120.0;
 /// Narrower and a CJK line at the default font size wraps every few characters.
 pub const MIN_WIDTH: f32 = 240.0;
 pub const MAX_WIDTH: f32 = 4000.0;
+pub const MAX_LINES: u32 = 10;
 
 /// A dragged width, kept in range.
 pub fn clamp_width(width: f32) -> f32 {
@@ -105,6 +109,9 @@ impl Config {
         }
         if !(MIN_WIDTH..=MAX_WIDTH).contains(&c.width) {
             return Err(format!("width must be {MIN_WIDTH}–{MAX_WIDTH}"));
+        }
+        if !(1..=MAX_LINES).contains(&c.max_lines) {
+            return Err(format!("max_lines must be 1–{MAX_LINES}"));
         }
         if !(0.0..=1.0).contains(&c.background_opacity) {
             return Err("background_opacity must be 0.0–1.0".into());
@@ -214,6 +221,9 @@ mod tests {
             "width = 50",
             "width = 99999",
             "width = \"wide\"",
+            "max_lines = 0",
+            "max_lines = 11",
+            "max_lines = -1",
             "this is not toml",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad:?} should be rejected");
@@ -222,7 +232,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let c = Config { font_size: 34.0, width: 812.5, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
+        let c = Config { font_size: 34.0, width: 812.5, max_lines: 5, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
     }
 
@@ -234,6 +244,13 @@ mod tests {
         assert_eq!(clamp_width(10.0), MIN_WIDTH);
         assert_eq!(clamp_width(1e6), MAX_WIDTH);
         assert_eq!(clamp_width(500.0), 500.0);
+    }
+
+    #[test]
+    fn max_lines_defaults_to_three() {
+        assert_eq!(Config::default().max_lines, 3);
+        assert_eq!(Config::parse("max_lines = 1").unwrap().max_lines, 1);
+        assert_eq!(Config::parse("max_lines = 10").unwrap().max_lines, 10);
     }
 
     #[test]
