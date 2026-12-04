@@ -15,6 +15,10 @@ struct Hit {
 }
 
 impl LyricSource for Lrclib {
+    fn name(&self) -> &'static str {
+        "LRCLIB"
+    }
+
     fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate> {
         let mut req = ureq::get("https://lrclib.net/api/search").query("track_name", title);
         if let Some(artist) = artist {

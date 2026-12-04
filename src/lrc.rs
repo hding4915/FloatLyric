@@ -45,9 +45,28 @@ fn parse_offset(text: &str) -> i64 {
 }
 
 /// Milliseconds to `mm:ss.xx` (centiseconds, rounded).
-fn format_time(ms: i64) -> String {
+pub fn format_time(ms: i64) -> String {
     let cs = (ms + 5) / 10;
     format!("{:02}:{:02}.{:02}", cs / 6_000, cs / 100 % 60, cs % 100)
+}
+
+/// Whether the Edit Lyrics tab may save `text`: `Err((line number from 1, the line))` for the first
+/// line that would be misread: a time tag that doesn't parse, or in Synced Lyrics a line with no
+/// time (not a `[tag:value]`), which `parse` would drop.
+pub fn check(text: &str) -> Result<(), (usize, String)> {
+    let synced = !parse(text).is_empty();
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim();
+        let ok = if t.starts_with('[') && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
+            !parse(t).is_empty()
+        } else {
+            t.is_empty() || !synced || (t.starts_with('[') && t.ends_with(']') && t.contains(':'))
+        };
+        if !ok {
+            return Err((i + 1, t.to_string()));
+        }
+    }
+    Ok(())
 }
 
 pub fn parse(text: &str) -> Vec<Line> {
@@ -96,6 +115,36 @@ mod tests {
             parse(lrc),
             vec![line(1_000, "Chorus"), line(5_000, "Verse"), line(10_000, "Chorus"), line(12_000, "")]
         );
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+
+    #[test]
+    fn good_synced_and_plain_text_pass() {
+        assert_eq!(check("[ar:Someone]
+[offset:+500]
+
+[00:01.00]Hello
+[00:02.5][00:09]Chorus
+[00:12.00]"), Ok(()));
+        assert_eq!(check("first line
+[Chorus]
+second line"), Ok(()), "Plain Lyrics have no times to get wrong");
+    }
+
+    #[test]
+    fn a_broken_time_or_an_untimed_line_among_timed_ones_is_pointed_out() {
+        assert_eq!(check("[00:01.00]ok
+[00:1x.00]typo"), Err((2, "[00:1x.00]typo".into())));
+        assert_eq!(check("[00:01.00]ok
+
+forgot the time
+[00:03.00]ok"), Err((3, "forgot the time".into())), "would be dropped silently");
+        assert_eq!(check("[0:61.5]fine
+[00:02.00"), Err((2, "[00:02.00".into())));
     }
 }
 

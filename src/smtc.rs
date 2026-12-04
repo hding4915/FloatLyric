@@ -47,6 +47,20 @@ impl Smtc {
 }
 
 impl MediaSource for Smtc {
+    fn seek(&self, position_ms: i64) {
+        let sought = (|| -> windows::core::Result<bool> {
+            for s in self.manager.GetSessions()? {
+                if s.SourceAppUserModelId()?.to_string_lossy().contains("Spotify") {
+                    return s.TryChangePlaybackPositionAsync(position_ms * 10_000)?.join(); // TimeSpan ticks: 100 ns
+                }
+            }
+            Ok(false)
+        })();
+        if !matches!(sought, Ok(true)) {
+            eprintln!("Spotify didn't seek to {position_ms} ms: {sought:?}");
+        }
+    }
+
     fn now_playing(&self) -> Option<NowPlaying> {
         match self.read() {
             Ok(np) => {

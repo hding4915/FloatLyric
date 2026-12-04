@@ -4,11 +4,12 @@
 //!
 //! Locked: clicks pass through. Unlocked: drag to move, drag a side handle to set the width,
 //! mouse wheel to resize the font.
-//! The Menu opens from the tray icon, or from a gear window that shows while the cursor is over
-//! the bar; the cursor is polled, so this works while Locked too.
+//! The Menu opens from the tray icon. A gear window shows while the cursor is over the bar and
+//! opens the Settings Window; the cursor is polled, so this works while Locked too.
 
 use crate::config::{self, Config, Hotkeys, Position};
-use crate::core::BarText;
+use crate::core::{BarText, Track};
+use crate::i18n::{Lang, S};
 use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu,
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
     MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
+    SetForegroundWindow, SetWindowPos, TranslateMessage, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, HTLEFT, HTRIGHT, WM_CAPTURECHANGED, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
 };
 use windows::core::{PCWSTR, Result, w};
@@ -68,7 +69,6 @@ const MARGIN_BOTTOM: f32 = 18.0;
 const BOX_RGB: [f32; 3] = [18.0 / 255.0, 18.0 / 255.0, 22.0 / 255.0];
 const GEAR_SIZE: f32 = 30.0;
 const GEAR_GAP: f32 = 8.0; // between the box and the gear
-const CHIP_TEXT: &str = "已解鎖・拖曳移動／拉兩側調整寬度";
 const SHADOW_STEPS: u32 = 7; // stacked rings standing in for a blurred shadow
 const INFO_GAP: f32 = 5.0; // between the lyric and Track Info
 const NOTE_GAP: f32 = 6.0; // between ♪ and the Track Info text
@@ -100,6 +100,7 @@ pub struct LyricBar {
     marquee: RefCell<(String, Instant)>,
     /// The last draw left a marquee scrolling, so the bar needs redrawing every frame.
     scrolling: Cell<bool>,
+    lang: Lang,
 }
 
 /// The bar's window around its box: the box centred, with margins, and wide enough for the chip
@@ -121,8 +122,8 @@ fn top_margin_px(dpi: u32) -> i32 {
     (MARGIN_TOP * dpi as f32 / 96.0).round() as i32
 }
 
-/// What the user did to the Lyric Bar, collected by `pump_messages`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What the user did to the Lyric Bar, the Menu or the Settings Window, collected by `pump_messages`.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     ShowHideHotkey,
     LockUnlockHotkey,
@@ -148,9 +149,29 @@ pub enum Input {
     GenerateLyrics,
     EditLyrics,
     SearchLyrics,
+    /// The gear or the Menu's "Settings…".
+    OpenSettings,
     Quit,
+    // From the Settings Window.
+    /// A changed setting: save it and apply it.
+    Config(Box<Config>),
+    /// Rebind the hotkey at this index (`Hotkeys::all` order); "" turns it off.
+    SetHotkey(usize, String),
+    ResetHotkeys,
+    /// A hotkey box is recording: FloatLyric's own hotkeys must let the keys through.
+    RecordingHotkey(bool),
+    /// Write this text as the track's Local Lyrics and show them.
+    SaveLyrics(Track, String),
+    /// Move Spotify's playback position to this many ms.
+    Seek(i64),
 }
 
+/// For the Settings Window, which shares the main loop's input queue.
+pub fn push_input(input: Input) {
+    INPUTS.with_borrow_mut(|v| v.push(input));
+}
+
+// Hotkey ids: index in `Hotkeys::all` + 1.
 const HOTKEY_SHOW_HIDE: i32 = 1;
 const HOTKEY_LOCK_UNLOCK: i32 = 2;
 const HOTKEY_LYRICS_EARLIER: i32 = 3;
@@ -272,6 +293,7 @@ impl LyricBar {
                 gear_drawn: None,
                 marquee: RefCell::new((String::new(), Instant::now())),
                 scrolling: Cell::new(false),
+                lang: Lang::resolve(config.language),
             })
         }
     }
@@ -286,29 +308,32 @@ impl LyricBar {
         self.max_lines = config.max_lines;
         self.gear_drawn = None; // the gear shares the box's opacity
         self.position = config.position;
+        self.lang = Lang::resolve(config.language);
         Ok(())
     }
 
-    /// (Re)binds the global hotkeys. A combination another app already holds is reported and skipped.
-    pub fn register_hotkeys(&self, hotkeys: &Hotkeys) {
-        for (id, combo) in [
-            (HOTKEY_SHOW_HIDE, &hotkeys.show_hide),
-            (HOTKEY_LOCK_UNLOCK, &hotkeys.lock_unlock),
-            (HOTKEY_TAP_SYNC, &hotkeys.tap_sync),
-            (HOTKEY_TAP_NEXT, &hotkeys.tap_next),
-            (HOTKEY_TAP_UNDO, &hotkeys.tap_undo),
-            (HOTKEY_LYRICS_EARLIER, &hotkeys.lyrics_earlier),
-            (HOTKEY_LYRICS_LATER, &hotkeys.lyrics_later),
-            (HOTKEY_NEXT_CANDIDATE, &hotkeys.next_candidate),
-        ] {
+    /// (Re)binds the global hotkeys; "" leaves one off. Returns the indexes (`Hotkeys::all` order)
+    /// of combinations that couldn't be registered, usually because another app holds them.
+    pub fn register_hotkeys(&self, hotkeys: &Hotkeys) -> Vec<usize> {
+        self.unregister_hotkeys();
+        let mut failed = Vec::new();
+        for (i, combo) in hotkeys.all().into_iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+            let registered = config::parse_hotkey(combo).map_err(|e| e.to_string()).and_then(|(mods, vk)| unsafe {
+                RegisterHotKey(Some(self.hwnd), i as i32 + 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).map_err(|e| e.to_string())
+            });
+            if let Err(e) = registered {
+                eprintln!("Hotkey {combo} not registered: {e}");
+                failed.push(i);
+            }
+        }
+        failed
+    }
+
+    /// Frees every global hotkey, e.g. while the Settings Window records a new one.
+    pub fn unregister_hotkeys(&self) {
+        for id in 1..=8 {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
-                let registered = config::parse_hotkey(combo).map_err(|e| e.to_string()).and_then(|(mods, vk)| {
-                    RegisterHotKey(Some(self.hwnd), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).map_err(|e| e.to_string())
-                });
-                if let Err(e) = registered {
-                    eprintln!("Hotkey {combo} not registered: {e}");
-                }
             }
         }
     }
@@ -398,25 +423,32 @@ impl LyricBar {
         const TAP_SYNC: usize = 9;
         const EDIT_LYRICS: usize = 10;
         const SEARCH_LYRICS: usize = 11;
+        const SETTINGS: usize = 12;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         let enable = |on: bool| if on { MF_ENABLED } else { MF_GRAYED };
+        let t = |s: S| -> Vec<u16> { self.lang.t(s).encode_utf16().chain([0]).collect() };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let _ = AppendMenuW(menu, MF_STRING, SHOW_HIDE, w!("Show / hide"));
-            let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
-            let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
-            let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
-            let _ = AppendMenuW(menu, MF_STRING | enable(has_track), EDIT_LYRICS, w!("Edit lyrics file"));
-            let _ = AppendMenuW(menu, MF_STRING | enable(has_track), SEARCH_LYRICS, w!("Search lyrics on the web"));
+            let item = |flags, id, s: S| {
+                let text = t(s);
+                let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
+            };
+            item(MF_STRING, SHOW_HIDE, S::MenuShowHide);
+            item(MF_STRING | check(self.locked), LOCKED, S::MenuLocked);
+            item(MF_STRING, NEXT_CANDIDATE, S::MenuNextCandidate);
+            item(MF_STRING, TAP_SYNC, S::MenuTapSync);
+            item(MF_STRING | enable(has_track), EDIT_LYRICS, S::MenuEditLyrics);
+            item(MF_STRING | enable(has_track), SEARCH_LYRICS, S::MenuSearchLyrics);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
-            let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
-            let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
+            item(MF_STRING, OPEN_CONFIG, S::MenuOpenConfig);
+            item(MF_STRING, LYRICS_FOLDER, S::MenuLyricsFolder);
+            item(MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, S::MenuStartWithWindows);
             if let Some(enabled) = generate_lyrics {
-                let _ = AppendMenuW(menu, MF_STRING | enable(enabled), GENERATE_LYRICS, w!("Generate lyrics for this track"));
+                item(MF_STRING | enable(enabled), GENERATE_LYRICS, S::MenuGenerate);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
+            item(MF_STRING, SETTINGS, S::MenuSettings);
+            item(MF_STRING, QUIT, S::MenuQuit);
             let mut at = POINT::default();
             let _ = GetCursorPos(&mut at);
             // Without being foreground, the menu wouldn't close on a click elsewhere (TrackPopupMenu docs).
@@ -435,6 +467,7 @@ impl LyricBar {
                 GENERATE_LYRICS => Input::GenerateLyrics,
                 EDIT_LYRICS => Input::EditLyrics,
                 SEARCH_LYRICS => Input::SearchLyrics,
+                SETTINGS => Input::OpenSettings,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };
@@ -497,7 +530,7 @@ impl LyricBar {
             let info_h = im.height.max(nm.height);
             let h_dip = text_h + info_h + 2.0 * PAD_Y;
 
-            let chip: Vec<u16> = CHIP_TEXT.encode_utf16().collect();
+            let chip: Vec<u16> = self.lang.t(S::Chip).encode_utf16().collect();
             let chip_layout = self.dwrite.CreateTextLayout(&chip, &self.chip_format, f32::MAX, f32::MAX)?;
             let mut cm = DWRITE_TEXT_METRICS::default();
             chip_layout.GetMetrics(&mut cm)?;
@@ -704,6 +737,26 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The Windows file picker for a program, starting at `start`. `None` when cancelled.
+pub fn pick_file(owner: HWND, start: Option<&Path>) -> Option<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM).ok()?;
+        if let Some(folder) = start.and_then(Path::parent) {
+            let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        dialog.Show(Some(owner)).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let chosen = PathBuf::from(path.to_string().ok()?);
+        CoTaskMemFree(Some(path.0 as *const _));
+        Some(chosen)
+    }
+}
+
 /// A Yes/No message box; true on Yes.
 pub fn ask(text: &str) -> bool {
     message(text, MB_YESNO | MB_ICONQUESTION) == IDYES
@@ -791,10 +844,21 @@ pub fn pump_messages() -> Vec<Input> {
     unsafe {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            crate::settings::redirect_tab(&mut msg);
+            let _ = TranslateMessage(&msg); // WM_CHAR (and IME input) for the Settings Window's edit boxes
             DispatchMessageW(&msg); // WM_HOTKEY is posted to the bar, so it reaches wndproc too
         }
     }
     INPUTS.take()
+}
+
+/// Sleeps until `timeout` passes or a message arrives, so typing and dragging in the Settings
+/// Window don't wait for the next tick.
+pub fn wait(timeout: std::time::Duration) {
+    use windows::Win32::UI::WindowsAndMessaging::{MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT};
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, timeout.as_millis() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -876,12 +940,12 @@ fn dragged_width(hwnd: HWND) -> f32 {
     (2 * (cursor.x - (b.left + b.right) / 2)).abs() as f32 / scale
 }
 
-/// The gear: opens the Menu when clicked. `LyricBar::draw_gear` paints it.
+/// The gear: opens the Settings Window when clicked. `LyricBar::draw_gear` paints it.
 extern "system" fn gear_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP => {
-            INPUTS.with_borrow_mut(|v| v.push(Input::OpenMenu));
+            INPUTS.with_borrow_mut(|v| v.push(Input::OpenSettings));
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

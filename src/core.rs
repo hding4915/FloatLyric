@@ -2,6 +2,7 @@
 //! Pure: no OS, no network. Time is injected as `now_ms` (the Clock port), in the same
 //! epoch as `NowPlaying::updated_at_ms` (Unix ms).
 
+use crate::i18n::{Lang, S};
 use crate::lrc::{Line, Lyrics};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,8 +54,13 @@ pub enum Event {
     TapSync,
     /// The "next line" hotkey, pressed at Clock time `now_ms`: the marked line starts here.
     TapNext(i64),
-    /// The "undo" hotkey: removes the last tap.
+    /// The "undo" hotkey: removes the last tap (and may rewind, see `TapOptions`).
     TapUndo,
+    /// From config.toml: undo rewinds Spotify to a second before the line before the undone one;
+    /// entering Tap Sync rewinds to 0:00.
+    TapOptions { undo_rewinds: bool, from_start: bool },
+    /// The UI language, for FloatLyric's own words on the Lyric Bar.
+    Language(Lang),
     /// An Offset hotkey: change the current track's Offset by this many ms (positive: lines sooner).
     ShiftOffset(i64),
     /// The Menu's "generate lyrics for this track".
@@ -78,12 +84,16 @@ pub enum Effect {
     SaveLyrics(Track, Lyrics),
     /// Run the Lyric Extractor on the track's Plain Lyrics (the text).
     RunExtractor(Track, String),
+    /// Move Spotify's playback position to this many ms.
+    Seek(i64),
 }
 
 /// Port: where Now Playing comes from (SMTC, filtered to Spotify).
 pub trait MediaSource {
     /// `None`: no Spotify session, or nothing loaded in it.
     fn now_playing(&self) -> Option<NowPlaying>;
+    /// Moves Spotify's playback position (Tap Sync undo, the Timing tab). Best effort.
+    fn seek(&self, position_ms: i64);
 }
 
 /// One search result from the LyricSource.
@@ -96,6 +106,8 @@ pub struct Candidate {
 
 /// Port: one online lyrics source (LRCLIB, NetEase). Blocking; the shell runs it off the main loop.
 pub trait LyricSource {
+    /// Shown in the Edit Lyrics tab: "LRCLIB", "NetEase".
+    fn name(&self) -> &'static str;
     /// `artist: None` searches by title only. Results without any lyrics are left out.
     fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate>;
 }
@@ -110,26 +122,29 @@ pub trait LyricStore {
 /// artist, by cleaned title + artist, then by cleaned title alone (exact title match only, since SMTC
 /// artist credits often differ from the source's). Duration must match within 2 s. Synced from any
 /// source beats Plain, so a later source is searched only when no earlier one had Synced Lyrics.
-/// What's found is cached.
-pub fn lookup<S: LyricSource + ?Sized>(track: &Track, store: &impl LyricStore, sources: &[&S]) -> Option<Lyrics> {
+/// What's found is cached. Also returns where it came from: `LOCAL` or the source's name.
+pub fn lookup<S: LyricSource + ?Sized>(track: &Track, store: &impl LyricStore, sources: &[&S]) -> Option<(Lyrics, &'static str)> {
     if let Some(local) = store.load(track) {
-        return Some(local);
+        return Some((local, LOCAL));
     }
     let mut plain = None;
-    for lyrics in matches(track, sources) {
-        match lyrics {
+    for found in sources.iter().flat_map(|source| source_matches(track, *source).map(|l| (l, source.name()))) {
+        match found.0 {
             Lyrics::Synced { .. } => {
-                store.save(track, &lyrics);
-                return Some(lyrics);
+                store.save(track, &found.0);
+                return Some(found);
             }
-            Lyrics::Plain(_) => plain = plain.or(Some(lyrics)),
+            Lyrics::Plain(_) => plain = plain.or(Some(found)),
         }
     }
-    if let Some(p) = &plain {
+    if let Some((p, _)) = &plain {
         store.save(track, p);
     }
     plain
 }
+
+/// `lookup`'s source name for Local Lyrics.
+pub const LOCAL: &str = "Local";
 
 /// Every match `lookup` would accept, best first (Synced before Plain), without duplicates.
 /// Runs all the searches, so only call it when the user asks for the next candidate.
@@ -182,6 +197,18 @@ pub fn clean_title(title: &str) -> &str {
     t
 }
 
+/// `lines` with `range` (indexes, in time order) moved by `delta_ms`, stopped at the neighbouring
+/// lines (and 0:00) so the order never changes. The Timing tab previews and applies this.
+pub fn shift_range(lines: &[Line], range: std::ops::RangeInclusive<usize>, delta_ms: i64) -> Vec<Line> {
+    let (first, last) = (*range.start(), *range.end());
+    let lower = if first == 0 { 0 } else { lines[first - 1].time_ms };
+    let upper = lines.get(last + 1).map_or(i64::MAX, |l| l.time_ms);
+    let delta = delta_ms.clamp(lower - lines[first].time_ms, upper - lines[last].time_ms);
+    let mut out = lines.to_vec();
+    out[range].iter_mut().for_each(|l| l.time_ms += delta);
+    out
+}
+
 /// Estimated Timing: non-blank lines of Plain Lyrics spread evenly over the track's duration.
 fn estimated_timing(text: &str, duration_ms: i64) -> Vec<Line> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -207,6 +234,9 @@ pub struct Core {
     taps: Option<Vec<i64>>,
     /// The track the Lyric Extractor is running for, and its latest progress line.
     generating: Option<(Track, Option<String>)>,
+    undo_rewinds: bool,
+    tap_from_start: bool,
+    lang: Option<Lang>,
 }
 
 impl Core {
@@ -267,7 +297,7 @@ impl Core {
                     None if self.lyrics.as_ref().is_some_and(|l| !l.is_empty()) => Some(vec![]),
                     _ => None,
                 };
-                vec![]
+                if self.taps.is_some() && self.tap_from_start { vec![Effect::Seek(0)] } else { vec![] }
             }
             Event::TapNext(now_ms) => {
                 let (Some(taps), Some(n), Some(lines)) = (&mut self.taps, &self.now_playing, &mut self.lyrics) else { return vec![] };
@@ -285,7 +315,20 @@ impl Core {
                 vec![Effect::SaveLyrics(track, saved)]
             }
             Event::TapUndo => {
-                self.taps.as_mut().map(Vec::pop);
+                let (Some(taps), Some(lines)) = (&mut self.taps, &self.lyrics) else { return vec![] };
+                if taps.pop().is_none() || !self.undo_rewinds {
+                    return vec![];
+                }
+                // taps.last() is now the line before the undone one; none: the undone one was the first
+                let start = taps.last().copied().unwrap_or(lines[0].time_ms);
+                vec![Effect::Seek((start - 1_000).max(0))]
+            }
+            Event::TapOptions { undo_rewinds, from_start } => {
+                (self.undo_rewinds, self.tap_from_start) = (undo_rewinds, from_start);
+                vec![]
+            }
+            Event::Language(lang) => {
+                self.lang = Some(lang);
                 vec![]
             }
             // Only Synced Lyrics: saving Estimated Timing as Synced Lyrics would make the guess permanent.
@@ -366,20 +409,38 @@ impl Core {
     pub fn display(&self, now_ms: i64) -> Option<BarText> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
         let info = match &self.generating {
-            Some((t, progress)) if *t == n.track => match progress {
-                Some(line) => format!("Generating lyrics · {line}"),
-                None => "Generating lyrics…".into(),
-            },
+            Some((t, progress)) if *t == n.track => {
+                let lang = self.lang.unwrap_or(Lang::En);
+                match progress {
+                    Some(line) => lang.f(S::GeneratingProgress, &[line]),
+                    None => lang.t(S::Generating).into(),
+                }
+            }
             _ if n.album.is_empty() => format!("{} · {}", n.track.title, n.track.artist),
             _ => format!("{} · {} · {}", n.track.title, n.track.artist, n.album),
         };
         let lyric = if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
             Some(format!("▶ {}", lines[taps.len()].text))
         } else {
-            let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
-            self.lyrics.as_ref().and_then(|ls| ls.iter().rev().find(|l| l.time_ms <= position)).map(|l| l.text.clone())
+            self.sung_line(now_ms).map(|i| self.lyrics.as_ref().unwrap()[i].text.clone())
         };
         Some(BarText { lyric, info })
+    }
+
+    /// Index of the line being sung at `now_ms` (Offset applied), in the current lines.
+    pub fn sung_line(&self, now_ms: i64) -> Option<usize> {
+        let position = self.now_playing.as_ref()?.position_at(now_ms) + self.offset_ms.unwrap_or(0);
+        self.lyrics.as_ref()?.iter().rposition(|l| l.time_ms <= position)
+    }
+
+    /// In Tap Sync: the times tapped so far, and the lines being tapped.
+    pub fn tap_sync(&self) -> Option<(&[i64], &[Line])> {
+        Some((self.taps.as_deref()?, self.lyrics.as_deref()?))
+    }
+
+    /// False while hidden with the show/hide hotkey.
+    pub fn shown(&self) -> bool {
+        !self.user_hidden
     }
 }
 
@@ -750,6 +811,55 @@ four
     }
 
     #[test]
+    fn undo_rewinds_spotify_to_a_second_before_the_line_before_the_undone_one() {
+        let mut core = Core::default();
+        core.handle(Event::TapOptions { undo_rewinds: true, from_start: false });
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "one
+two
+three
+four"));
+        core.handle(Event::TapSync);
+        for t in [2_000, 6_000, 10_000] {
+            core.handle(Event::TapNext(t));
+        }
+        assert_eq!(core.handle(Event::TapUndo), vec![Effect::Seek(5_000)], "two was tapped at 6.0 s");
+        assert_eq!(shown(&core, 0).as_deref(), Some("▶ three"), "the display steps back one line");
+        assert_eq!(core.tap_sync().map(|(taps, _)| taps.to_vec()), Some(vec![2_000, 6_000]));
+    }
+
+    #[test]
+    fn undoing_the_first_tap_rewinds_to_a_second_before_the_first_line_or_0() {
+        let mut core = Core::default();
+        core.handle(Event::TapOptions { undo_rewinds: true, from_start: false });
+        core.handle(playing("Song", 0, 0));
+        core.handle(lyrics("Song")); // first line at 1.0 s
+        core.handle(Event::TapSync);
+        core.handle(Event::TapNext(1_500));
+        assert_eq!(core.handle(Event::TapUndo), vec![Effect::Seek(0)]);
+        let late = vec![Line { time_ms: 4_000, text: "late".into() }, Line { time_ms: 9_000, text: "later".into() }];
+        core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Synced { lines: late, offset_ms: 0 })));
+        core.handle(Event::TapSync);
+        core.handle(Event::TapNext(4_200));
+        assert_eq!(core.handle(Event::TapUndo), vec![Effect::Seek(3_000)]);
+        assert_eq!(core.handle(Event::TapUndo), vec![], "nothing left to undo: no seek");
+    }
+
+    #[test]
+    fn no_seek_when_the_options_are_off_and_entering_can_rewind_to_the_start() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 50_000, 0));
+        core.handle(lyrics("Song"));
+        assert_eq!(core.handle(Event::TapSync), vec![]);
+        core.handle(Event::TapNext(1_000));
+        assert_eq!(core.handle(Event::TapUndo), vec![]);
+        core.handle(Event::TapSync); // leave
+        core.handle(Event::TapOptions { undo_rewinds: false, from_start: true });
+        assert_eq!(core.handle(Event::TapSync), vec![Effect::Seek(0)]);
+        assert_eq!(core.handle(Event::TapSync), vec![], "leaving doesn't seek");
+    }
+
+    #[test]
     fn tap_sync_needs_lyrics() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
@@ -863,6 +973,9 @@ mod lookup_tests {
         searches: RefCell<Vec<(String, Option<String>)>>,
     }
     impl LyricSource for FakeLrclib {
+        fn name(&self) -> &'static str {
+            "Fake"
+        }
         fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate> {
             self.searches.borrow_mut().push((title.into(), artist.map(Into::into)));
             self.answers.iter().filter(|((t, a), _)| *t == title && *a == artist).flat_map(|(_, c)| c.clone()).collect()
@@ -881,7 +994,7 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, synced("online"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("dropped by the user")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]).map(|f| f.0), Some(synced("dropped by the user")));
         assert!(lrclib.searches.borrow().is_empty());
     }
 
@@ -892,8 +1005,8 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 201_500, synced("online"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("online")));
-        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some(synced("online")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some((synced("online"), "Fake")));
+        assert_eq!(lookup(&track("Song"), &store, &[&lrclib]), Some((synced("online"), LOCAL)));
         assert_eq!(lrclib.searches.borrow().len(), 1);
     }
 
@@ -906,7 +1019,7 @@ mod lookup_tests {
             ])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib]), Some(synced("this version")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib]).map(|f| f.0), Some(synced("this version")));
     }
 
     #[test]
@@ -916,7 +1029,7 @@ mod lookup_tests {
             ..Default::default()
         };
         let t = track("Song (feat. Someone) - Remastered 2011");
-        assert_eq!(lookup(&t, &FakeStore::default(), &[&lrclib]), Some(synced("cleaned hit")));
+        assert_eq!(lookup(&t, &FakeStore::default(), &[&lrclib]).map(|f| f.0), Some(synced("cleaned hit")));
         assert_eq!(
             lrclib.searches.borrow()[..2],
             [("Song (feat. Someone) - Remastered 2011".into(), Some("Artist".into())), ("Song".into(), Some("Artist".into()))]
@@ -932,13 +1045,13 @@ mod lookup_tests {
             ])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song - Live"), &FakeStore::default(), &[&lrclib]), Some(synced("same title, other artist credit")));
+        assert_eq!(lookup(&track("Song - Live"), &FakeStore::default(), &[&lrclib]).map(|f| f.0), Some(synced("same title, other artist credit")));
 
         let only_similar = FakeLrclib {
             answers: vec![(("Song", None), vec![candidate("Song (Chinese version)", 200_000, synced("wrong song"))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&only_similar]), None);
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&only_similar]).map(|f| f.0), None);
     }
 
     #[test]
@@ -948,7 +1061,7 @@ mod lookup_tests {
             answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, Lyrics::Plain("words".into()))])],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &store, &[&plain_only]), Some(Lyrics::Plain("words".into())));
+        assert_eq!(lookup(&track("Song"), &store, &[&plain_only]).map(|f| f.0), Some(Lyrics::Plain("words".into())));
         assert_eq!(store.load(&track("Song")), Some(Lyrics::Plain("words".into())), "Plain Lyrics are cached too");
 
         let synced_later = FakeLrclib {
@@ -958,7 +1071,7 @@ mod lookup_tests {
             ],
             ..Default::default()
         };
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&synced_later]), Some(synced("timed")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&synced_later]).map(|f| f.0), Some(synced("timed")));
     }
 
     #[test]
@@ -984,21 +1097,46 @@ mod lookup_tests {
             ..Default::default()
         };
         let (lrclib, netease) = (answer(synced("lrclib")), answer(synced("netease")));
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]), Some(synced("lrclib")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]).map(|f| f.0), Some(synced("lrclib")));
         assert!(netease.searches.borrow().is_empty());
 
         let (lrclib, netease) = (answer(Lyrics::Plain("words".into())), answer(synced("netease")));
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]), Some(synced("netease")));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&lrclib, &netease]).map(|f| f.0), Some(synced("netease")));
 
         let (none, netease) = (FakeLrclib::default(), answer(Lyrics::Plain("netease words".into())));
-        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&none, &netease]), Some(Lyrics::Plain("netease words".into())));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&none, &netease]).map(|f| f.0), Some(Lyrics::Plain("netease words".into())));
     }
 
     #[test]
     fn nothing_found_caches_nothing() {
         let store = FakeStore::default();
-        assert_eq!(lookup(&track("Song"), &store, &[&FakeLrclib::default()]), None);
+        assert_eq!(lookup(&track("Song"), &store, &[&FakeLrclib::default()]).map(|f| f.0), None);
         assert_eq!(store.load(&track("Song")), None);
+    }
+
+    fn at(times: &[i64]) -> Vec<Line> {
+        times.iter().map(|&t| Line { time_ms: t, text: format!("{t}") }).collect()
+    }
+
+    fn times(lines: &[Line]) -> Vec<i64> {
+        lines.iter().map(|l| l.time_ms).collect()
+    }
+
+    #[test]
+    fn shifting_a_range_moves_only_those_lines() {
+        let lines = at(&[1_000, 5_000, 9_000, 13_000]);
+        assert_eq!(times(&shift_range(&lines, 1..=2, 1_200)), [1_000, 6_200, 10_200, 13_000]);
+        assert_eq!(times(&shift_range(&lines, 1..=2, -500)), [1_000, 4_500, 8_500, 13_000]);
+        assert_eq!(shift_range(&lines, 1..=2, 100)[1].text, "5000", "text stays with its line");
+    }
+
+    #[test]
+    fn a_shift_that_would_pass_a_neighbour_stops_at_it() {
+        let lines = at(&[1_000, 5_000, 9_000, 13_000]);
+        assert_eq!(times(&shift_range(&lines, 1..=2, 10_000)), [1_000, 9_000, 13_000, 13_000]);
+        assert_eq!(times(&shift_range(&lines, 1..=2, -10_000)), [1_000, 1_000, 5_000, 13_000]);
+        assert_eq!(times(&shift_range(&lines, 0..=0, -5_000)), [0, 5_000, 9_000, 13_000], "never before 0:00");
+        assert_eq!(times(&shift_range(&lines, 3..=3, 60_000)), [1_000, 5_000, 9_000, 73_000], "the last line has no neighbour after it");
     }
 
     #[test]

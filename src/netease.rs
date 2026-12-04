@@ -46,6 +46,10 @@ fn get<T: serde::de::DeserializeOwned>(url: &str, query: &[(&str, &str)]) -> Res
 }
 
 impl LyricSource for NetEase {
+    fn name(&self) -> &'static str {
+        "NetEase"
+    }
+
     /// Searches by title alone: NetEase credits rarely match Spotify's ("鸣潮先约电台" for Wuthering
     /// Waves) and titles may be in simplified Chinese, so the lookup's duration check does the
     /// matching. Hits by the track's artist come first. The title-only call (`artist: None`) is

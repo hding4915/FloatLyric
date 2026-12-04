@@ -124,6 +124,27 @@ impl Default for Hotkeys {
     }
 }
 
+impl Hotkeys {
+    /// Every hotkey, in `[hotkeys]` order; "" is off.
+    pub fn all(&self) -> [&str; 8] {
+        [&self.show_hide, &self.lock_unlock, &self.lyrics_earlier, &self.lyrics_later, &self.next_candidate, &self.tap_sync, &self.tap_next, &self.tap_undo].map(String::as_str)
+    }
+
+    /// The hotkey at `i` in `all` order.
+    pub fn get_mut(&mut self, i: usize) -> &mut String {
+        [&mut self.show_hide, &mut self.lock_unlock, &mut self.lyrics_earlier, &mut self.lyrics_later, &mut self.next_candidate, &mut self.tap_sync, &mut self.tap_next, &mut self.tap_undo]
+            .into_iter()
+            .nth(i)
+            .expect("8 hotkeys")
+    }
+
+    /// Which other hotkey (index in `all`) already has the same keys as `combo`.
+    pub fn used_by(&self, combo: &str, except: usize) -> Option<usize> {
+        let keys = parse_hotkey(combo).ok()?;
+        self.all().iter().enumerate().position(|(i, c)| i != except && parse_hotkey(c).ok() == Some(keys))
+    }
+}
+
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 120.0;
 /// Narrower and a CJK line at the default font size wraps every few characters.
@@ -167,7 +188,9 @@ impl Config {
             &c.hotkeys.tap_next,
             &c.hotkeys.tap_undo,
         ] {
-            parse_hotkey(combo)?;
+            if !combo.is_empty() {
+                parse_hotkey(combo)?; // empty: the hotkey is off
+            }
         }
         Ok(c)
     }
@@ -218,6 +241,22 @@ pub fn parse_hotkey(s: &str) -> Result<(u32, u32), String> {
         return Err(format!("hotkey {s:?} needs a modifier (Ctrl, Alt, Shift or Win)"));
     }
     Ok((mods, vk))
+}
+
+/// The inverse of `parse_hotkey`: `"Ctrl+Alt+L"`, or `None` for keys a hotkey can't use.
+pub fn format_hotkey(mods: u32, vk: u32) -> Option<String> {
+    let key = match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => return None,
+    };
+    let names = [(0x2, "Ctrl"), (0x1, "Alt"), (0x4, "Shift"), (0x8, "Win")];
+    let mut parts: Vec<&str> = names.iter().filter(|(m, _)| mods & m != 0).map(|(_, n)| *n).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
 }
 
 #[cfg(test)]
@@ -321,6 +360,31 @@ language = \"fr\"").unwrap();
         assert_eq!(parse_hotkey("Alt+1"), Ok((0x1, 0x31)));
         assert!(parse_hotkey("Ctrl+F25").is_err());
         assert!(parse_hotkey("Ctrl+").is_err());
+    }
+
+    #[test]
+    fn recorded_combos_round_trip_through_parse_hotkey() {
+        for combo in ["Ctrl+Alt+L", "Shift+Win+F12", "Ctrl+Alt+Shift+Win+0", "Alt+Z"] {
+            let (mods, vk) = parse_hotkey(combo).unwrap();
+            assert_eq!(format_hotkey(mods, vk).as_deref(), Some(combo));
+        }
+        assert_eq!(format_hotkey(0x2, 0x20), None, "Space isn't a hotkey key");
+        assert_eq!(format_hotkey(0, 0x41), None, "needs a modifier");
+    }
+
+    #[test]
+    fn a_cleared_hotkey_is_off_and_duplicates_are_found_by_keys_not_spelling() {
+        let c = Config::parse("[hotkeys]
+tap_undo = \"\"").unwrap();
+        assert_eq!(c.hotkeys.tap_undo, "");
+        let h = Hotkeys::default();
+        assert_eq!(h.used_by("alt + ctrl + h", 7), Some(0), "show_hide has it");
+        assert_eq!(h.used_by("Ctrl+Alt+H", 0), None, "its own row doesn't count");
+        assert_eq!(h.used_by("Ctrl+Alt+Q", 7), None);
+        let mut h = h;
+        *h.get_mut(7) = "Win+F9".into();
+        assert_eq!(h.tap_undo, "Win+F9");
+        assert_eq!(h.all()[7], "Win+F9");
     }
 
     #[test]

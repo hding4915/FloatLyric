@@ -5,10 +5,12 @@
 use floatlyric::bar::{self, Input, LyricBar};
 use floatlyric::config::Config;
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
+use floatlyric::i18n::{Lang, S};
+use floatlyric::settings::{self, HotkeyProblem};
 use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::NetEase, smtc::Smtc, startup};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The Clock: Unix ms, the same epoch the SMTC adapter uses for `updated_at_ms`.
 fn now_ms() -> i64 {
@@ -142,15 +144,26 @@ fn lyrics_folder(config: &Config) -> LyricsFolder {
 fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile) {
     let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
+    // Where the current lyrics came from, for the Settings Window ("Local", "LRCLIB", "NetEase").
+    let (source_tx, source_rx) = mpsc::channel::<(core::Track, &'static str)>();
+    let mut source: Option<(core::Track, &'static str)> = None;
     let mut core = Core::default();
-    core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
-    lyric_bar.register_hotkeys(&config.config.hotkeys);
+    apply_settings(&mut core, &config.config);
+    let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
     let mut shown: Option<Option<core::BarText>> = None; // None until the first display is drawn, or after a style change
     // The lyrics file opened with "edit lyrics file", reloaded whenever its modified time changes (like config.toml).
     let mut editing: Option<(core::Track, PathBuf, Option<SystemTime>)> = None;
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut recording = false; // the Settings Window is recording a hotkey: ours stay unregistered
+    let mut hotkey_problem: Option<(usize, HotkeyProblem)> = None;
+    let mut last_tick: Option<Instant> = None;
     loop {
-        let mut restyle = config.changed_on_disk();
+        let lang = Lang::resolve(config.config.language);
+        let tick = last_tick.is_none_or(|t| t.elapsed() >= Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
+        if tick {
+            last_tick = Some(Instant::now());
+        }
+        let mut restyle = tick && config.changed_on_disk();
         let mut events = Vec::new();
         if let Some((track, path, seen)) = &mut editing {
             let now = modified(path);
@@ -194,6 +207,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 Input::OpenMenu => {
                     lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), core.track().is_some());
                 }
+                Input::OpenSettings => settings::open(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem)),
                 Input::EditLyrics => {
                     if let Some(track) = core.track() {
                         // A new empty file is where lyrics found elsewhere get pasted; saved text becomes Plain Lyrics.
@@ -202,7 +216,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                                 bar::open_file(&path);
                                 editing = Some((track.clone(), path.clone(), modified(&path)));
                             }
-                            Err(e) => bar::report_error(&format!("Creating the lyrics file for {} failed: {e}", track.title)),
+                            Err(e) => bar::report_error(&lang.f(S::CreateFailed, &[&track.title, &e])),
                         }
                     }
                 }
@@ -214,13 +228,10 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 Input::OpenConfig => bar::open_file(&config.path),
                 Input::ChangeLyricsFolder => {
                     if let Some(new) = bar::pick_folder(&store.0).filter(|new| *new != store.0) {
-                        if store.has_lyrics() && bar::ask(&format!("Move your lyrics from
-{}
-to
-{}?", store.0.display(), new.display())) {
+                        if store.has_lyrics() && bar::ask(&lang.f(S::AskMoveLyrics, &[&store.0.display(), &new.display()])) {
                             let m = store.move_to(&new);
-                            let skipped = if m.skipped > 0 { " (same-named files stay in the old folder)" } else { "" };
-                            bar::tell(&format!("Moved {}, skipped {}{skipped}.", m.moved, m.skipped));
+                            let skipped = if m.skipped > 0 { lang.t(S::MovedSkipped) } else { "" };
+                            bar::tell(&lang.f(S::Moved, &[&m.moved, &m.skipped, &skipped]));
                         }
                         config.config.lyrics_folder = Some(new);
                         config.save();
@@ -233,28 +244,79 @@ to
                     }
                 }
                 Input::GenerateLyrics => events.push(Event::GenerateLyrics),
+                Input::Config(c) => {
+                    config.config = *c;
+                    config.save();
+                    restyle = true;
+                }
+                Input::SetHotkey(i, combo) => {
+                    hotkey_problem = None;
+                    let mut hotkeys = config.config.hotkeys.clone();
+                    *hotkeys.get_mut(i) = combo.clone();
+                    if let Some(other) = config.config.hotkeys.used_by(&combo, i) {
+                        hotkey_problem = Some((i, HotkeyProblem::Duplicate(combo, other)));
+                    } else if lyric_bar.register_hotkeys(&hotkeys).contains(&i) {
+                        hotkey_problem = Some((i, HotkeyProblem::Taken(combo)));
+                        let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
+                    } else {
+                        config.config.hotkeys = hotkeys;
+                        config.save();
+                    }
+                }
+                Input::ResetHotkeys => {
+                    hotkey_problem = None;
+                    config.config.hotkeys = Default::default();
+                    config.save();
+                    restyle = true;
+                }
+                Input::RecordingHotkey(on) => {
+                    recording = on;
+                    if on {
+                        hotkey_problem = None;
+                        lyric_bar.unregister_hotkeys();
+                    } else {
+                        let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
+                    }
+                }
+                Input::SaveLyrics(track, text) => {
+                    let path = store.path(&track);
+                    match std::fs::create_dir_all(&store.0).and_then(|()| std::fs::write(&path, &text)) {
+                        Ok(()) => {
+                            source = Some((track.clone(), core::LOCAL));
+                            events.push(Event::LyricsResolved(track, floatlyric::lrc::Lyrics::from_lrc(&text)));
+                        }
+                        Err(e) => bar::report_error(&format!("{}: {e}", path.display())),
+                    }
+                }
+                Input::Seek(ms) => media.seek(ms),
                 Input::Quit => return,
             }
         }
         if restyle {
-            core.handle(Event::HideWhenPaused(config.config.hide_when_paused));
+            apply_settings(&mut core, &config.config);
             store = Arc::new(lyrics_folder(&config.config));
-            lyric_bar.register_hotkeys(&config.config.hotkeys);
+            if !recording {
+                let _ = lyric_bar.register_hotkeys(&config.config.hotkeys);
+            }
             if let Err(e) = lyric_bar.apply(&config.config) {
                 eprintln!("Lyric Bar style not applied: {e}");
             }
             shown = None;
         }
 
-        events.extend(rx.try_iter().chain([Event::NowPlaying(media.now_playing())]));
+        // Spotify is polled on the tick; typing or dragging in the Settings Window wakes the loop more often.
+        events.extend(rx.try_iter().chain(tick.then(|| Event::NowPlaying(media.now_playing()))));
         for event in events {
             for effect in core.handle(event) {
                 match effect {
                     Effect::FetchLyrics(track) => {
-                        let (tx, store) = (tx.clone(), store.clone());
+                        let (tx, source_tx, store) = (tx.clone(), source_tx.clone(), store.clone());
                         std::thread::spawn(move || {
                             let found = core::lookup(&track, &*store, sources);
-                            let _ = tx.send(Event::LyricsResolved(track, found));
+                            if let Some((_, from)) = &found {
+                                let _ = source_tx.send((track.clone(), from));
+                            }
+                            let _ = tx.send(Event::LyricsResolved(track, found.map(|(l, _)| l)));
                         });
                     }
                     Effect::FetchCandidates(track) => {
@@ -264,7 +326,10 @@ to
                             let _ = tx.send(Event::CandidatesResolved(track, found));
                         });
                     }
-                    Effect::SaveLyrics(track, l) => store.save(&track, &l), // one small file write
+                    Effect::SaveLyrics(track, l) => {
+                        store.save(&track, &l); // one small file write
+                        source = Some((track, core::LOCAL));
+                    }
                     Effect::RunExtractor(track, text) => {
                         let Some(exe) = config.config.lyric_extractor.clone() else { continue };
                         let (tx, store) = (tx.clone(), store.clone());
@@ -274,28 +339,62 @@ to
                                 Ok(found) => drop(tx.send(Event::LyricsResolved(track, Some(found)))),
                                 Err(e) => {
                                     let _ = tx.send(Event::GenerateFailed(track.clone()));
-                                    bar::report_error(&format!("Generating lyrics for {} failed: {e}", track.title));
+                                    bar::report_error(&lang.f(S::GenerateFailed, &[&track.title, &e]));
                                 }
                             }
                         });
                     }
+                    Effect::Seek(ms) => media.seek(ms),
                 }
             }
         }
+        source = source_rx.try_iter().last().or(source);
         let mut now = core.display(now_ms());
         if config.config.traditional_chinese {
             now = now.map(|t| traditional(t, core.lyrics()));
         }
-        if shown.as_ref() != Some(&now) || lyric_bar.scrolling() {
+        if shown.as_ref() != Some(&now) || (tick && lyric_bar.scrolling()) {
             match lyric_bar.show(now.as_ref()) {
                 Ok(()) => shown = Some(now),
                 Err(e) => eprintln!("Lyric Bar draw failed: {e}"), // retried next tick
             }
         }
-        lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
+        if tick {
+            lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
+        }
+        if settings::is_open() {
+            settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem));
+        }
         // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was.
         // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
-        std::thread::sleep(Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
+        let period = Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 });
+        bar::wait(period.saturating_sub(last_tick.map_or(Duration::ZERO, |t| t.elapsed())));
+    }
+}
+
+/// The config.toml settings the core keeps.
+fn apply_settings(core: &mut Core, config: &Config) {
+    core.handle(Event::HideWhenPaused(config.hide_when_paused));
+    core.handle(Event::TapOptions { undo_rewinds: config.tap_undo_rewinds, from_start: config.tap_sync_from_start });
+    core.handle(Event::Language(Lang::resolve(config.language)));
+}
+
+/// What the Settings Window shows.
+fn view(config: &ConfigFile, store: &LyricsFolder, core: &Core, bar: &LyricBar, source: &Option<(core::Track, &'static str)>, problem: &Option<(usize, HotkeyProblem)>) -> settings::View {
+    let track = core.track().cloned();
+    settings::View {
+        config: config.config.clone(),
+        lyrics_folder: store.0.clone(),
+        shown: core.shown(),
+        locked: bar.locked(),
+        start_with_windows: startup::enabled(),
+        lyrics: core.lyrics().cloned(),
+        source: source.as_ref().filter(|(t, _)| Some(t) == track.as_ref()).map(|(_, s)| *s),
+        sung: core.sung_line(now_ms()),
+        taps: core.tap_sync().map(|(taps, _)| taps.to_vec()),
+        can_generate: config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()),
+        hotkey_problem: problem.clone(),
+        track,
     }
 }
 
