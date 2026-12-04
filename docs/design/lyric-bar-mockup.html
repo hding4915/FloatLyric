@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyric Bar 設計稿</title>
+<style>
+  :root { --foreground:#1d1d1f; --background:#f4f4f2; --muted-foreground:#6b6b70; --border:#dcdcd8; }
+  html { background: var(--background); color: var(--foreground); } body { max-width: 1120px; margin: 0 auto !important; padding: 24px 16px; }
+  :root {
+    --ink: var(--foreground); --rule: var(--border);
+    --accent: #1ed760;
+    --font: "Segoe UI", "Microsoft JhengHei UI", "Yu Gothic UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font); }
+  main { padding: 4px 0 8px; }
+  .lede, .desc, figcaption, .note-legend { color: var(--muted-foreground) !important; }
+  h2 .tag { background: var(--foreground) !important; color: var(--background) !important; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 28px; font-size: 14px; line-height: 1.6; }
+  h2 { font-size: 18px; margin: 40px 0 4px; display: flex; gap: 10px; align-items: baseline; }
+  h2 .tag { font-size: 12px; font-weight: 600; color: #fff; background: var(--ink); border-radius: 4px; padding: 2px 7px; }
+  .desc { color: var(--muted); font-size: 13px; margin: 0 0 14px; line-height: 1.6; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+  figure { margin: 0; }
+  figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* desktop wallpaper stand-ins: one dark, one busy/light, to judge legibility */
+  .desk { position: relative; height: 190px; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 0 20px; }
+  .desk.dark { background: radial-gradient(circle at 20% 20%, #3a3f58, #14161f 70%); }
+  .desk.light { background: linear-gradient(120deg, #e9eef5 0%, #fbe7d2 45%, #cfe6dc 100%); }
+  .desk.light::before { content: ""; position: absolute; inset: 22px 30px auto auto; width: 180px; height: 110px; background: #fff; border-radius: 6px; box-shadow: 0 2px 10px #0002; }
+  .desk.light::after { content: ""; position: absolute; left: 24px; top: 30px; width: 140px; height: 8px; background: #33333355; border-radius: 4px; box-shadow: 0 16px 0 #33333333, 0 32px 0 #33333333, 0 48px 0 #33333333; }
+
+  /* ---------- the Lyric Bar ---------- */
+  .bar { position: relative; z-index: 1; width: var(--w, 420px); max-width: 100%; }
+  .box { border-radius: 14px; padding: 10px 18px 9px; }
+  .lyric { font-size: 22px; font-weight: 600; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+  .info { margin-top: 5px; font-size: 12px; display: flex; align-items: center; gap: 6px; justify-content: center; }
+  .info .note { flex: none; width: 12px; height: 12px; }
+  .marquee { overflow: hidden; white-space: nowrap; min-width: 0; }
+  .marquee.run { mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent); }
+  .marquee span { display: inline-block; }
+  .marquee.run span { padding-left: 14px; animation: scroll 11s linear infinite; }
+  @keyframes scroll { 0%, 18% { transform: translateX(0); } 82%, 100% { transform: translateX(var(--d, -60%)); } }
+
+  /* gear: round button that hangs off the bar's right edge */
+  .gear { position: absolute; top: 50%; right: -38px; transform: translateY(-50%); width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; }
+  .gear svg { width: 16px; height: 16px; }
+
+  /* Unlocked: dashed edge, width handles on left/right, a small chip on top */
+  .unlocked .box { outline: 1.5px dashed var(--edge); outline-offset: 3px; }
+  .handle { position: absolute; top: 50%; width: 6px; height: 28px; margin-top: -14px; border-radius: 3px; background: var(--edge); }
+  .handle.l { left: -7px; } .handle.r { right: -7px; }
+  .chip { position: absolute; left: 50%; top: -26px; transform: translateX(-50%); font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+
+  /* A: frosted glass */
+  .A .box { background: rgba(18, 18, 22, .62); box-shadow: inset 0 0 0 1px rgba(255,255,255,.10), 0 6px 20px rgba(0,0,0,.28); backdrop-filter: blur(14px); }
+  .A .lyric { color: #fff; }
+  .A .info { color: rgba(255,255,255,.62); }
+  .A .gear { background: rgba(18,18,22,.62); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); color: rgba(255,255,255,.85); backdrop-filter: blur(14px); }
+  .A { --edge: rgba(255,255,255,.75); }
+  .A .chip { background: rgba(18,18,22,.75); color: #fff; }
+
+  /* B: no box, shadowed text */
+  .B .box { background: transparent; }
+  .B .lyric { color: #fff; text-shadow: 0 0 2px #000, 0 1px 3px rgba(0,0,0,.9), 0 0 12px rgba(0,0,0,.55); }
+  .B .info { color: rgba(255,255,255,.88); text-shadow: 0 0 2px #000, 0 1px 3px rgba(0,0,0,.8); }
+  .B .gear { background: rgba(0,0,0,.45); color: #fff; }
+  .B { --edge: rgba(255,255,255,.85); }
+  .B.unlocked .box { background: rgba(0,0,0,.25); }
+  .B .chip { background: rgba(0,0,0,.6); color: #fff; }
+
+  /* C: card with accent stripe */
+  .C .box { background: rgba(24, 24, 24, .86); border-left: 3px solid var(--accent); border-radius: 8px; text-align: left; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+  .C .lyric { color: #fff; text-align: left; }
+  .C .info { color: rgba(255,255,255,.55); justify-content: flex-start; }
+  .C .info .note { color: var(--accent); }
+  .C .gear { background: rgba(24,24,24,.86); color: var(--accent); border-radius: 8px; }
+  .C { --edge: var(--accent); }
+  .C .chip { background: var(--accent); color: #062; font-weight: 600; }
+
+  .note-legend { margin-top: 36px; border-top: 1px solid var(--rule); padding-top: 16px; font-size: 13px; color: var(--muted); line-height: 1.7; }
+  .note-legend b { color: var(--ink); }
+  @media (prefers-reduced-motion: reduce) { .marquee.run span { animation: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lyric Bar 設計稿（2026-12-04 選定：A 霧面玻璃）</h1>
+  <p class="lede">三種風格，每種畫出四種狀態：一般、長句換行、資訊跑馬燈、解鎖並顯示齒輪。四種狀態輪流放在深色和淺色桌布上，用來比較好不好讀。<br>
+    寬度由使用者決定，歌詞超出寬度就換行，高度跟著行數自動變化。歌曲資訊固定顯示在歌詞下方，放不下時才開始跑馬燈。</p>
+
+  <template id="note"><svg class="note" viewBox="0 0 16 16" fill="currentColor"><path d="M6 2.5 14 1v9.6a2.4 2.4 0 1 1-1.5-2.2V4.2L7.5 5.1v7.5A2.4 2.4 0 1 1 6 10.4z"/></svg></template>
+  <template id="gear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></template>
+
+  <div id="variants"></div>
+
+  <div class="note-legend">
+    <b>三種風格都一樣的部分</b><br>
+    ・<b>調整寬度：</b>解鎖時拖左右兩側的把手。高度不能手動調，由行數決定。最多顯示 3 行，超過的尾端顯示「…」（這個上限請你確認）。<br>
+    ・<b>齒輪：</b>改成跟歌詞框同風格的圓形按鈕，掛在框的右側外面，取代現在不透明的灰色方塊。<br>
+    ・<b>解鎖時：</b>原本 2px 的白色實線框，改成細虛線、左右兩側的把手，再加上方一個「已解鎖・拖曳移動／拉兩側調整寬度」的小標籤。<br>
+    ・<b>跑馬燈：</b>資訊放不下時才捲動。先停 2 秒、捲到底、再停 2 秒，然後重來，左右兩端漸隱。系統設定了「減少動態效果」時不捲動，改顯示「…」。
+  </div>
+</main>
+<script>
+  const note = document.getElementById('note').innerHTML;
+  const gear = document.getElementById('gear').innerHTML;
+  const short = '風把城市吹成一首沒寫完的歌';
+  const long = '我們在夜色裡奔跑，追著那些還沒說出口的話，直到天亮也不肯停下腳步';
+  const info = '未寄出的夏天 · 示範歌手';
+  const longInfo = '未寄出的夏天 (Live at Taipei Arena 2026 Remastered) · 示範歌手 feat. 另一位名字很長的合唱歌手 · 專輯《城市夜行》';
+  const V = [
+    ['A', '霧面玻璃', '半透明深色圓角框，帶細內框和柔和陰影。最接近現在的樣子，但更精緻。在亮暗桌布上都穩定好讀。'],
+    ['B', '無框字幕', '平常沒有背景，只有帶陰影的文字，像影片字幕，最不擋畫面。解鎖時才出現淡淡的底色。缺點是在很花的桌布上可讀性會下降。'],
+    ['C', '強調色卡片', '靠左對齊的深色卡片，左邊一條強調色（預設 Spotify 綠，可設定）。最有個性，但比前兩種更顯眼。'],
+  ];
+  const bar = (v, { lyric, inf, run, unlocked, w }) => `
+    <div class="bar ${v}${unlocked ? ' unlocked' : ''}" style="--w:${w}px">
+      ${unlocked ? '<div class="chip">已解鎖・拖曳移動／拉兩側調整寬度</div><div class="handle l"></div><div class="handle r"></div>' : ''}
+      <div class="box">
+        <div class="lyric">${lyric}</div>
+        <div class="info">${note}<div class="marquee${run ? ' run' : ''}"><span>${inf}</span></div></div>
+      </div>
+      ${unlocked ? `<div class="gear">${gear}</div>` : ''}
+    </div>`;
+  const states = [
+    ['一般', { lyric: short, inf: info, w: 400 }],
+    ['長句換行（使用者把寬度設成 400）', { lyric: long, inf: info, w: 400 }],
+    ['資訊太長 → 跑馬燈', { lyric: short, inf: longInfo, run: true, w: 400 }],
+    ['解鎖，滑鼠停在上面（齒輪出現）', { lyric: short, inf: info, unlocked: true, w: 360 }],
+  ];
+  document.getElementById('variants').innerHTML = V.map(([v, name, d]) => `
+    <h2><span class="tag">${v}</span>${name}</h2><p class="desc">${d}</p>
+    <div class="grid">${states.map(([cap, s], i) => `
+      <figure><div class="desk ${i % 2 ? 'light' : 'dark'}">${bar(v, s)}</div><figcaption>${cap}・${i % 2 ? '淺色' : '深色'}桌布</figcaption></figure>`).join('')}
+    </div>`).join('');
+  // scroll distance = overflow, so the end of the text lands at the right edge
+  requestAnimationFrame(() => document.querySelectorAll('.marquee.run').forEach(m => {
+    const s = m.firstElementChild; m.style.setProperty('--d', `-${s.scrollWidth - m.clientWidth + 14}px`);
+    s.style.setProperty('--d', `-${s.scrollWidth - m.clientWidth + 14}px`);
+  }));
+</script>
+</body>
+</html>

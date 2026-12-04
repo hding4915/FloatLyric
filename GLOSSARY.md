@@ -1,11 +1,14 @@
 # FloatLyric Glossary
 
 ## Lyric Bar
-The always-on-top, one-line window that shows the current lyric line. The user can drag it anywhere.
+The always-on-top window that shows the current lyric line, with the Track Info line under it. The user sets its width. A lyric line wider than that wraps, up to 3 lines, and the height follows. The user can drag it anywhere.
 _Avoid_: overlay, floating window, widget
 
+## Track Info
+The fixed line under the lyric line in the Lyric Bar: the Now Playing title, artist and album. When it doesn't fit the width it scrolls as a marquee.
+
 ## Locked / Unlocked
-States of the Lyric Bar. **Locked**: clicks pass through to whatever is underneath, and the bar can't be dragged. **Unlocked**: the bar can be dragged.
+States of the Lyric Bar. **Locked**: clicks pass through to whatever is underneath, and the bar can't be dragged. **Unlocked**: the bar can be dragged, and its width can be changed.
 
 ## Menu
 The one FloatLyric menu. It opens from the tray icon, or from the gear that appears when the cursor hovers over the Lyric Bar. Both entry points show the same items.
