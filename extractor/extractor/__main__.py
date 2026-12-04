@@ -38,6 +38,11 @@ def require_cuda() -> None:
         raise Failure("CUDA unavailable") from error
 
 
+def stage(text: str) -> None:
+    """One progress line on stdout, which FloatLyric shows while the extractor runs."""
+    print(text, file=sys.__stdout__, flush=True)
+
+
 def run(args: argparse.Namespace) -> None:
     try:
         lines = clean_lines(args.lyrics.read_text(encoding="utf-8"))
@@ -47,8 +52,12 @@ def run(args: argparse.Namespace) -> None:
         raise Failure("The Plain Lyrics have no lines to align")
     require_cuda()
     try:
+        stage("1/3 Finding the audio")
         audio = fetch_official_audio(args.artist, args.title, args.duration)
-        timed = align_lines(separate_vocals(audio.audio_path), lines, detect_language(lines))
+        stage("2/3 Separating vocals")
+        vocals = separate_vocals(audio.audio_path)
+        stage("3/3 Aligning lyrics")
+        timed = align_lines(vocals, lines, detect_language(lines))
     except (YouTubeSourceError, AlignmentError) as error:
         raise Failure(str(error)) from error
     args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")
@@ -58,8 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     sys.stderr.reconfigure(encoding="utf-8")  # FloatLyric decodes stderr as UTF-8
     args = parse_args(argv)
     try:
-        # Libraries' progress bars and warnings would land in front of the reason FloatLyric shows.
-        with contextlib.redirect_stderr(io.StringIO()):
+        # Libraries' progress bars and warnings would land in front of the reason FloatLyric shows,
+        # and their prints among the stage lines.
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             run(args)
     except Exception as error:  # anything, even a bug, ends as one line: FloatLyric shows all of stderr
         reason = str(error) if isinstance(error, Failure) else f"{type(error).__name__}: {error}"

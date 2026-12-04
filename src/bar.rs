@@ -146,6 +146,7 @@ pub enum Input {
     ChangeLyricsFolder,
     StartWithWindows,
     GenerateLyrics,
+    EditLyrics,
     Quit,
 }
 
@@ -382,7 +383,8 @@ impl LyricBar {
 
     /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
     /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
-    pub fn open_menu(&self, generate_lyrics: Option<bool>) {
+    /// `edit_lyrics`: whether "edit lyrics file" is enabled (the track has a Local Lyrics file).
+    pub fn open_menu(&self, generate_lyrics: Option<bool>, edit_lyrics: bool) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
@@ -392,6 +394,7 @@ impl LyricBar {
         const NEXT_CANDIDATE: usize = 7;
         const GENERATE_LYRICS: usize = 8;
         const TAP_SYNC: usize = 9;
+        const EDIT_LYRICS: usize = 10;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -399,6 +402,7 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
             let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
             let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
+            let _ = AppendMenuW(menu, MF_STRING | if edit_lyrics { MF_ENABLED } else { MF_GRAYED }, EDIT_LYRICS, w!("Edit lyrics file"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
@@ -425,6 +429,7 @@ impl LyricBar {
                 LYRICS_FOLDER => Input::ChangeLyricsFolder,
                 START_WITH_WINDOWS => Input::StartWithWindows,
                 GENERATE_LYRICS => Input::GenerateLyrics,
+                EDIT_LYRICS => Input::EditLyrics,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };

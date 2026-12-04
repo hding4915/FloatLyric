@@ -59,6 +59,10 @@ pub enum Event {
     ShiftOffset(i64),
     /// The Menu's "generate lyrics for this track".
     GenerateLyrics,
+    /// A progress line from the running Lyric Extractor.
+    GenerateProgress(Track, String),
+    /// The Lyric Extractor failed (its reason is reported separately).
+    GenerateFailed(Track),
     /// The next-candidate hotkey or Menu item: the current lyrics are the wrong song.
     NextCandidate,
     /// Every LRCLIB match for the track, from `candidates`.
@@ -194,6 +198,8 @@ pub struct Core {
     user_hidden: bool,
     /// In Tap Sync: the start times tapped so far, one per line from the first.
     taps: Option<Vec<i64>>,
+    /// The track the Lyric Extractor is running for, and its latest progress line.
+    generating: Option<(Track, Option<String>)>,
 }
 
 impl Core {
@@ -213,6 +219,10 @@ impl Core {
                 }
             }
             Event::LyricsResolved(track, lyrics) => {
+                // The extractor's result is Synced; a lookup's Plain Lyrics for the same track (replayed meanwhile) are not it.
+                if matches!(lyrics, Some(Lyrics::Synced { .. })) && self.generating.as_ref().is_some_and(|(t, _)| t == &track) {
+                    self.generating = None;
+                }
                 if self.playing(&track) {
                     self.set_lyrics(lyrics);
                 }
@@ -279,16 +289,38 @@ impl Core {
                 self.set_lyrics(Some(shifted.clone()));
                 vec![Effect::SaveLyrics(track, shifted)]
             }
-            Event::GenerateLyrics => match (&self.now_playing, &self.current) {
-                (Some(n), Some(Lyrics::Plain(text))) => vec![Effect::RunExtractor(n.track.clone(), text.clone())],
+            Event::GenerateLyrics => match (&self.now_playing, &self.current, &self.generating) {
+                (Some(n), Some(Lyrics::Plain(text)), None) => {
+                    self.generating = Some((n.track.clone(), None));
+                    vec![Effect::RunExtractor(n.track.clone(), text.clone())]
+                }
                 _ => vec![],
             },
+            Event::GenerateProgress(track, line) => {
+                if let Some((t, progress)) = &mut self.generating
+                    && *t == track
+                {
+                    *progress = Some(line);
+                }
+                vec![]
+            }
+            Event::GenerateFailed(track) => {
+                if self.generating.as_ref().is_some_and(|(t, _)| t == &track) {
+                    self.generating = None;
+                }
+                vec![]
+            }
         }
     }
 
-    /// Whether the Menu's "generate lyrics for this track" is enabled: the track has Plain Lyrics.
+    /// The track Spotify is playing.
+    pub fn track(&self) -> Option<&Track> {
+        self.now_playing.as_ref().map(|n| &n.track)
+    }
+
+    /// Whether the Menu's "generate lyrics for this track" is enabled: the track has Plain Lyrics and no run is going.
     pub fn can_generate_lyrics(&self) -> bool {
-        matches!(self.current, Some(Lyrics::Plain(_)))
+        matches!(self.current, Some(Lyrics::Plain(_))) && self.generating.is_none()
     }
 
     fn playing(&self, track: &Track) -> bool {
@@ -321,10 +353,14 @@ impl Core {
     /// What the Lyric Bar shows at `now_ms`; `None` means hidden.
     pub fn display(&self, now_ms: i64) -> Option<BarText> {
         let n = self.now_playing.as_ref().filter(|n| !self.user_hidden && (n.playing || !self.hide_when_paused))?;
-        let mut info = format!("{} · {}", n.track.title, n.track.artist);
-        if !n.album.is_empty() {
-            info += &format!(" · {}", n.album);
-        }
+        let info = match &self.generating {
+            Some((t, progress)) if *t == n.track => match progress {
+                Some(line) => format!("Generating lyrics · {line}"),
+                None => "Generating lyrics…".into(),
+            },
+            _ if n.album.is_empty() => format!("{} · {}", n.track.title, n.track.artist),
+            _ => format!("{} · {} · {}", n.track.title, n.track.artist, n.album),
+        };
         let lyric = if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
             Some(format!("▶ {}", lines[taps.len()].text))
         } else {
@@ -732,6 +768,35 @@ four
         core.handle(plain("Song", "one"));
         core.handle(playing("Other", 0, 0));
         assert!(!core.can_generate_lyrics(), "Plain Lyrics belong to the previous track");
+    }
+
+    #[test]
+    fn while_generating_track_info_shows_progress_until_the_result_or_a_failure() {
+        let info = |core: &Core| core.display(0).map(|d| d.info);
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "one\ntwo"));
+        core.handle(Event::GenerateLyrics);
+        assert_eq!(info(&core).as_deref(), Some("Generating lyrics…"));
+        assert!(!core.can_generate_lyrics(), "one run at a time");
+        assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
+
+        core.handle(Event::GenerateProgress(track("Song"), "2/3 Separating vocals".into()));
+        assert_eq!(info(&core).as_deref(), Some("Generating lyrics · 2/3 Separating vocals"));
+        core.handle(playing("Other", 0, 0));
+        assert_eq!(info(&core).as_deref(), Some("Other · Artist"), "progress belongs to its own track");
+        core.handle(playing("Song", 0, 0));
+        core.handle(plain("Song", "one\ntwo"));
+        assert!(!core.can_generate_lyrics(), "still running");
+
+        core.handle(lyrics("Song"));
+        assert_eq!(info(&core).as_deref(), Some("Song · Artist"));
+
+        core.handle(plain("Song", "one\ntwo"));
+        core.handle(Event::GenerateLyrics);
+        core.handle(Event::GenerateFailed(track("Song")));
+        assert_eq!(info(&core).as_deref(), Some("Song · Artist"));
+        assert!(core.can_generate_lyrics(), "can retry after a failure");
     }
 
     #[test]
