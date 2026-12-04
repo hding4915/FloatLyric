@@ -77,6 +77,23 @@ To enable AI timestamp generation for plain lyrics:
 
 > Models (`htdemucs` for vocal separation and the selected Whisper model) are downloaded automatically to your local Hugging Face / PyTorch cache on the **first run** of "Generate Timing".
 
+## Troubleshooting
+
+### The Lyric Bar turns lighter and blurry over white backgrounds
+
+This comes from Windows' **MPO (Multiplane Overlay)**, not from FloatLyric. When MPO kicks in, the display driver blends the translucent bar differently, and the box washes out. You can fix it either way:
+
+- **Disable MPO** (run in an administrator PowerShell; no reboot needed, the screen goes black for a second while DWM restarts):
+  ```powershell
+  New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode -PropertyType DWord -Value 5 -Force; taskkill /f /im dwm.exe
+  ```
+  To undo:
+  ```powershell
+  Remove-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode; taskkill /f /im dwm.exe
+  ```
+  Disabling MPO can cost a little GPU power and latency in borderless games and video playback. A major Windows update may reset it.
+- **Keep MPO and raise the opacity**: in **Settings → General → Appearance**, set **Background opacity** to about 0.96 (or `background_opacity = 0.96` in `config.toml`). A nearly opaque box leaves nothing to wash out.
+
 ## Architecture
 
 Design decisions are documented as ADRs under [`docs/adr/`](docs/adr/):

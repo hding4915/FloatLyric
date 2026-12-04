@@ -77,6 +77,23 @@ Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Pyt
 
 > 模型（`htdemucs` 人聲分離模型與所選的 Whisper 模型）僅會在**第一次按下「產生時間軸」**時自動下載到本機快取。
 
+## 疑難排解
+
+### Lyric Bar 在白色背景上變淺、變糊
+
+這是 Windows 的 **MPO（Multiplane Overlay，多平面疊加）** 造成的，不是 FloatLyric 的問題。MPO 啟動時，顯示卡驅動會改用另一種方式混合半透明的 bar，框就會變淡。有兩種解法：
+
+- **關閉 MPO**（用系統管理員身分開 PowerShell 執行；不用重開機，DWM 重啟時畫面會黑一兩秒）：
+  ```powershell
+  New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode -PropertyType DWord -Value 5 -Force; taskkill /f /im dwm.exe
+  ```
+  還原：
+  ```powershell
+  Remove-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\Dwm -Name OverlayTestMode; taskkill /f /im dwm.exe
+  ```
+  關閉 MPO 後，無邊框全螢幕遊戲和播影片時 GPU 負擔與延遲可能稍微增加。大型 Windows 更新可能會把它重設。
+- **不想關 MPO，就提高不透明度**：在 **設定 → 一般 → 外觀** 把 **背景不透明度** 調到 0.96 左右（或在 `config.toml` 設 `background_opacity = 0.96`）。框幾乎不透明，就不會被洗淡。
+
 ## 架構與設計紀錄
 
 主要技術決策皆記錄在 [`docs/adr/`](docs/adr/)：
