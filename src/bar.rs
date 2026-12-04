@@ -147,6 +147,7 @@ pub enum Input {
     StartWithWindows,
     GenerateLyrics,
     EditLyrics,
+    SearchLyrics,
     Quit,
 }
 
@@ -384,7 +385,8 @@ impl LyricBar {
     /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
     /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
     /// `edit_lyrics`: whether "edit lyrics file" is enabled (the track has a Local Lyrics file).
-    pub fn open_menu(&self, generate_lyrics: Option<bool>, edit_lyrics: bool) {
+    /// `search_lyrics`: whether "search lyrics on the web" is enabled (a track is playing).
+    pub fn open_menu(&self, generate_lyrics: Option<bool>, edit_lyrics: bool, search_lyrics: bool) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
@@ -395,6 +397,7 @@ impl LyricBar {
         const GENERATE_LYRICS: usize = 8;
         const TAP_SYNC: usize = 9;
         const EDIT_LYRICS: usize = 10;
+        const SEARCH_LYRICS: usize = 11;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
@@ -403,6 +406,7 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
             let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
             let _ = AppendMenuW(menu, MF_STRING | if edit_lyrics { MF_ENABLED } else { MF_GRAYED }, EDIT_LYRICS, w!("Edit lyrics file"));
+            let _ = AppendMenuW(menu, MF_STRING | if search_lyrics { MF_ENABLED } else { MF_GRAYED }, SEARCH_LYRICS, w!("Search lyrics on the web"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
@@ -430,6 +434,7 @@ impl LyricBar {
                 START_WITH_WINDOWS => Input::StartWithWindows,
                 GENERATE_LYRICS => Input::GenerateLyrics,
                 EDIT_LYRICS => Input::EditLyrics,
+                SEARCH_LYRICS => Input::SearchLyrics,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };
@@ -667,7 +672,7 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TRAY_ID, ..Default::default() }
 }
 
-/// Opens `path` in the app associated with its type, or Notepad when there is none (`.toml` often has none).
+/// Opens `path` (or a URL) in the app associated with its type, or Notepad when there is none (`.toml` often has none).
 pub fn open_file(path: &std::path::Path) {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let file = PCWSTR(wide.as_ptr());

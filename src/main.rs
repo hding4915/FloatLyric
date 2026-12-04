@@ -193,13 +193,18 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 }
                 Input::OpenMenu => {
                     let editable = core.track().is_some_and(|t| store.path(t).is_file());
-                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), editable);
+                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), editable, core.track().is_some());
                 }
                 Input::EditLyrics => {
                     if let Some(track) = core.track() {
                         let path = store.path(track);
                         bar::open_file(&path);
                         editing = Some((track.clone(), path.clone(), modified(&path)));
+                    }
+                }
+                Input::SearchLyrics => {
+                    if let Some(track) = core.track() {
+                        bar::open_file(Path::new(&lyrics_search_url(track)));
                     }
                 }
                 Input::OpenConfig => bar::open_file(&config.path),
@@ -287,9 +292,29 @@ to
     }
 }
 
+/// A web search for the track's lyrics, for when no source has them: the user copies them from
+/// Genius, Mojim, Uta-Net or wherever the search leads.
+fn lyrics_search_url(track: &core::Track) -> String {
+    let query = format!("{} {} lyrics", track.title, track.artist);
+    let encoded: String = query
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    format!("https://www.google.com/search?q={encoded}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_search_url_percent_encodes_the_title_and_artist() {
+        let track = core::Track { title: "塵外客 & Co".into(), artist: "Wuthering Waves".into(), duration_ms: 0 };
+        assert_eq!(
+            lyrics_search_url(&track),
+            "https://www.google.com/search?q=%E5%A1%B5%E5%A4%96%E5%AE%A2%20%26%20Co%20Wuthering%20Waves%20lyrics"
+        );
+    }
     use floatlyric::lrc::{Line, Lyrics};
 
     /// A stub Lyric Extractor (a .cmd script) in a fresh temp folder that also holds the Lyrics Folder.
