@@ -57,7 +57,7 @@ impl Default for Config {
             font: "Segoe UI".into(),
             font_size: 28.0,
             color: "#FFFFFF".into(),
-            background_opacity: 0.55,
+            background_opacity: 0.62,
             lyric_extractor: None,
             position: None,
             lyrics_folder: None,

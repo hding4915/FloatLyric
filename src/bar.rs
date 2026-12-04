@@ -13,25 +13,24 @@ use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_ICONQUESTION, MB_OK, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_COMBINE_MODE_EXCLUDE, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES, ID2D1StrokeStyle, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    ANTIALIASED_QUALITY, BeginPaint, CLIP_DEFAULT_PRECIS, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PtInRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, PtInRect, SelectObject,
 };
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -44,24 +43,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_MOUSEWHEEL, WM_NCHITTEST, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
     SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu, GetClientRect,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, AppendMenuW, CreatePopupMenu, DestroyMenu,
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
-    MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, CS_HREDRAW, CS_VREDRAW,
+    WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP,
 };
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
-const PAD_X: f32 = 16.0;
-const PAD_Y: f32 = 6.0;
-const CORNER: f32 = 8.0;
+// Style A, docs/design/lyric-bar-mockup.html. All sizes in DIPs.
+const PAD_X: f32 = 18.0;
+const PAD_Y: f32 = 9.0;
+const CORNER: f32 = 14.0;
 const BOTTOM_GAP: f32 = 48.0; // above the taskbar
+/// Room around the box in the bar's window for the shadow, the Unlocked side handles (sides) and chip (top).
+const MARGIN_SIDE: f32 = 14.0;
+const MARGIN_TOP: f32 = 30.0;
+const MARGIN_BOTTOM: f32 = 18.0;
+const BOX_RGB: [f32; 3] = [18.0 / 255.0, 18.0 / 255.0, 22.0 / 255.0];
+const GEAR_SIZE: f32 = 30.0;
+const GEAR_GAP: f32 = 8.0; // between the box and the gear
+const CHIP_TEXT: &str = "已解鎖・拖曳移動／拉兩側調整寬度";
 
 pub struct LyricBar {
     hwnd: HWND,
+    d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     format: IDWriteTextFormat,
+    chip_format: IDWriteTextFormat,
+    gear_format: IDWriteTextFormat,
+    dashed: ID2D1StrokeStyle,
     target: ID2D1DCRenderTarget,
     rgb: [f32; 3],
     background_opacity: f32,
@@ -69,6 +81,27 @@ pub struct LyricBar {
     locked: bool,
     gear: HWND,
     hover: Hover,
+    /// The box's screen rect as last drawn; the gear hangs off its right edge.
+    box_rect: Cell<RECT>,
+}
+
+/// The bar's window around its box: the box centred, with margins, and wide enough for the chip
+/// (`chip_w`, 0 while Locked) that can outgrow a short lyric.
+#[derive(Debug, PartialEq)]
+struct Frame {
+    width: f32,
+    height: f32,
+    box_left: f32,
+}
+
+fn frame(box_w: f32, box_h: f32, chip_w: f32, top: f32) -> Frame {
+    let width = box_w.max(chip_w) + 2.0 * MARGIN_SIDE;
+    Frame { width, height: top + box_h + MARGIN_BOTTOM, box_left: (width - box_w) / 2.0 }
+}
+
+/// The top margin in pixels. A saved Position is the box's top centre, so the window sits this far above it.
+fn top_margin_px(dpi: u32) -> i32 {
+    (MARGIN_TOP * dpi as f32 / 96.0).round() as i32
 }
 
 /// What the user did to the Lyric Bar, collected by `pump_messages`.
@@ -107,7 +140,6 @@ const HOTKEY_TAP_NEXT: i32 = 7;
 const HOTKEY_TAP_UNDO: i32 = 8;
 const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
-const GEAR_GAP: i32 = 4; // px between the bar and the gear
 
 thread_local! {
     static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
@@ -140,15 +172,15 @@ impl LyricBar {
             )?;
             let gear_class = w!("FloatLyricGear");
             RegisterClassW(&WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW, // repaint the whole gear when the font size resizes it
                 lpfnWndProc: Some(gear_proc),
                 hInstance: instance.into(),
                 lpszClassName: gear_class,
                 hCursor: LoadCursorW(None, IDC_HAND)?,
                 ..Default::default()
             });
+            // Layered like the bar: per-pixel alpha, so only the round button takes clicks.
             let gear = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 gear_class,
                 w!("FloatLyric Menu"),
                 WS_POPUP,
@@ -188,11 +220,21 @@ impl LyricBar {
             })?;
             // ClearType needs an opaque background; ours is translucent.
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let chip_format = dwrite.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.0, w!(""))?;
+            let gear_format = dwrite.CreateTextFormat(w!("Segoe UI Symbol"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.0, w!(""))?;
+            gear_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            gear_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let dashed = d2d.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_DASH, ..Default::default() }, None)?;
             Ok(Self {
                 hwnd,
+                d2d,
                 format,
+                chip_format,
+                gear_format,
+                dashed,
                 dwrite,
                 target,
+                box_rect: Cell::default(),
                 rgb: config.rgb().unwrap_or([1.0; 3]),
                 background_opacity: config.background_opacity,
                 position: config.position,
@@ -240,8 +282,8 @@ impl LyricBar {
         self.locked
     }
 
-    /// Locked: clicks pass through. Unlocked: the bar takes the mouse (drag, wheel) and gets an outline.
-    /// The next `show` redraws the outline.
+    /// Locked: clicks pass through. Unlocked: the bar takes the mouse (drag, wheel) and gets a dashed
+    /// edge, side handles and a chip; the next `show` draws them.
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         unsafe {
@@ -255,19 +297,41 @@ impl LyricBar {
     pub fn track_hover(&mut self, now_ms: i64) {
         unsafe {
             let shown = IsWindowVisible(self.hwnd).as_bool();
-            let (mut bar, mut cursor) = (RECT::default(), POINT::default());
-            let ok = shown && GetWindowRect(self.hwnd, &mut bar).is_ok() && GetCursorPos(&mut cursor).is_ok();
-            let size = bar.bottom - bar.top;
-            let gear = RECT { left: bar.right + GEAR_GAP, top: bar.top, right: bar.right + GEAR_GAP + size, bottom: bar.bottom };
+            let mut cursor = POINT::default();
+            let ok = shown && GetCursorPos(&mut cursor).is_ok();
+            let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
+            let bar = self.box_rect.get();
+            let size = (GEAR_SIZE * scale).round() as i32;
+            let left = bar.right + (GEAR_GAP * scale).round() as i32;
+            let top = (bar.top + bar.bottom - size) / 2;
             // the gap counts as over, so crossing it to reach the gear doesn't start the timeout
-            let over = ok && PtInRect(&RECT { right: gear.right, ..bar }, cursor).as_bool();
-            if self.hover.gear_visible(over, now_ms) && shown {
-                let _ = SetWindowPos(self.gear, Some(HWND_TOPMOST), gear.left, gear.top, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                // paint now; waiting for the next pump shows the old-size gear for a tick
-                let _ = windows::Win32::Graphics::Gdi::UpdateWindow(self.gear);
+            let over_rect = RECT { left: bar.left, top: bar.top.min(top), right: left + size, bottom: bar.bottom.max(top + size) };
+            let over = ok && PtInRect(&over_rect, cursor).as_bool();
+            if self.hover.gear_visible(over, now_ms) && shown && self.draw_gear(POINT { x: left, y: top }, size).is_ok() {
+                let _ = SetWindowPos(self.gear, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             } else {
                 let _ = ShowWindow(self.gear, SW_HIDE);
             }
+        }
+    }
+
+    /// The gear: a round translucent button in the box's style.
+    fn draw_gear(&self, pos: POINT, size: i32) -> Result<()> {
+        unsafe {
+            present(&self.target, self.gear, pos, SIZE { cx: size, cy: size }, |t| {
+                let r = GEAR_SIZE / 2.0;
+                let [br, bg, bb] = BOX_RGB;
+                let fill = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: br, g: bg, b: bb, a: self.background_opacity }, None)?;
+                let edge = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.12 }, None)?;
+                let glyph = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.85 }, None)?;
+                let centre = Vector2 { x: r, y: r };
+                t.FillEllipse(&D2D1_ELLIPSE { point: centre, radiusX: r, radiusY: r }, &fill);
+                t.DrawEllipse(&D2D1_ELLIPSE { point: centre, radiusX: r - 0.5, radiusY: r - 0.5 }, &edge, 1.0, None);
+                let gear: Vec<u16> = "\u{2699}".encode_utf16().collect();
+                let rect = D2D_RECT_F { left: 0.0, top: 0.0, right: GEAR_SIZE, bottom: GEAR_SIZE };
+                t.DrawText(&gear, &self.gear_format, &rect, &glyph, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                Ok(())
+            })
         }
     }
 
@@ -348,66 +412,129 @@ impl LyricBar {
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             let (w_dip, h_dip) = (m.width.min(max_w) + 2.0 * PAD_X, m.height + 2.0 * PAD_Y);
-            let size = SIZE { cx: (w_dip * scale).ceil() as i32, cy: (h_dip * scale).ceil() as i32 };
 
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size.cx,
-                    biHeight: -size.cy, // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
+            let chip: Vec<u16> = CHIP_TEXT.encode_utf16().collect();
+            let chip_layout = self.dwrite.CreateTextLayout(&chip, &self.chip_format, f32::MAX, f32::MAX)?;
+            let mut cm = DWRITE_TEXT_METRICS::default();
+            chip_layout.GetMetrics(&mut cm)?;
+            let (chip_w, chip_h) = (cm.width + 16.0, cm.height + 4.0);
+
+            let top_px = top_margin_px(dpi as u32);
+            let top = top_px as f32 / scale;
+            let f = frame(w_dip, h_dip, if self.locked { 0.0 } else { chip_w }, top);
+            let size = SIZE { cx: (f.width * scale).ceil() as i32, cy: (f.height * scale).ceil() as i32 };
+            let pos = match self.position {
+                Some(p) => POINT { x: p.x - size.cx / 2, y: p.y - top_px },
+                None => POINT {
+                    x: (work.left + work.right - size.cx) / 2,
+                    y: work.bottom - ((h_dip + BOTTOM_GAP) * scale).ceil() as i32 - top_px,
                 },
-                ..Default::default()
             };
-            let dc = CreateCompatibleDC(None);
-            let mut bits = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = DeleteDC(dc); // draw is retried every tick, so don't leak a DC per failure
-                    return Err(e);
-                }
-            };
-            let old = SelectObject(dc, bitmap.into());
+            let (bx, by) = (pos.x + (f.box_left * scale).round() as i32, pos.y + top_px);
+            self.box_rect.set(RECT { left: bx, top: by, right: bx + (w_dip * scale).round() as i32, bottom: by + (h_dip * scale).round() as i32 });
 
-            let result = (|| {
-                self.target.BindDC(dc, &RECT { left: 0, top: 0, right: size.cx, bottom: size.cy })?;
-                let bg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: self.background_opacity }, None)?;
+            present(&self.target, self.hwnd, pos, size, |t| {
+                let [br, bg, bb] = BOX_RGB;
+                let fill = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: br, g: bg, b: bb, a: self.background_opacity }, None)?;
+                let inner = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 }, None)?;
+                let shadow = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.28 / SHADOW_STEPS as f32 }, None)?;
                 let [r, g, b] = self.rgb;
-                let fg = self.target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
-                self.target.BeginDraw();
-                self.target.Clear(Some(&D2D1_COLOR_F::default()));
-                let rect = D2D_RECT_F { left: 0.0, top: 0.0, right: w_dip, bottom: h_dip };
+                let fg = t.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None)?;
+                let rect = D2D_RECT_F { left: f.box_left, top, right: f.box_left + w_dip, bottom: top + h_dip };
                 let rounded = D2D1_ROUNDED_RECT { rect, radiusX: CORNER, radiusY: CORNER };
-                self.target.FillRoundedRectangle(&rounded, &bg);
-                if !self.locked {
-                    let edge = D2D_RECT_F { left: 1.0, top: 1.0, right: w_dip - 1.0, bottom: h_dip - 1.0 };
-                    self.target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, ..rounded }, &fg, 2.0, None);
+
+                // Soft shadow (0 6px 20px in the design): stacked rings, kept out from under the
+                // translucent box so it doesn't darken it past `background_opacity`.
+                let box_geometry = self.d2d.CreateRoundedRectangleGeometry(&rounded)?;
+                for i in 1..=SHADOW_STEPS {
+                    let grow = i as f32 * 1.5;
+                    let ring = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: rect.left - grow, top: rect.top + 6.0 - grow, right: rect.right + grow, bottom: rect.bottom + 6.0 + grow },
+                        radiusX: CORNER + grow,
+                        radiusY: CORNER + grow,
+                    };
+                    let outside = self.d2d.CreatePathGeometry()?;
+                    let sink = outside.Open()?;
+                    self.d2d.CreateRoundedRectangleGeometry(&ring)?.CombineWithGeometry(&box_geometry, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+                    sink.Close()?;
+                    t.FillGeometry(&outside, &shadow, None);
                 }
-                self.target.DrawTextLayout(Vector2 { x: PAD_X, y: PAD_Y }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-                self.target.EndDraw(None, None)?;
+                t.FillRoundedRectangle(&rounded, &fill);
+                let edge = D2D_RECT_F { left: rect.left + 0.5, top: rect.top + 0.5, right: rect.right - 0.5, bottom: rect.bottom - 0.5 };
+                t.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, ..rounded }, &inner, 1.0, None);
 
-                let pos = match self.position {
-                    Some(p) => POINT { x: p.x - size.cx / 2, y: p.y },
-                    None => POINT {
-                        x: (work.left + work.right - size.cx) / 2,
-                        y: work.bottom - size.cy - (BOTTOM_GAP * scale) as i32,
-                    },
-                };
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
-                UpdateLayeredWindow(self.hwnd, None, Some(&pos), Some(&size), Some(dc), Some(&POINT::default()), Default::default(), Some(&blend), ULW_ALPHA)
-            })();
-
-            SelectObject(dc, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            result?;
+                if !self.locked {
+                    let white = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.75 }, None)?;
+                    let o = 3.0; // the dashed edge sits just outside the box
+                    let dash = D2D_RECT_F { left: rect.left - o, top: rect.top - o, right: rect.right + o, bottom: rect.bottom + o };
+                    t.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dash, radiusX: CORNER + o, radiusY: CORNER + o }, &white, 1.5, &self.dashed);
+                    // Side handles: visual only for now (width dragging is #15).
+                    let hh = 28.0f32.min(h_dip);
+                    let ht = top + (h_dip - hh) / 2.0;
+                    for hl in [rect.left - 7.0, rect.right + 1.0] {
+                        let handle = D2D_RECT_F { left: hl, top: ht, right: hl + 6.0, bottom: ht + hh };
+                        t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: handle, radiusX: 3.0, radiusY: 3.0 }, &white);
+                    }
+                    let chip_bg = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: br, g: bg, b: bb, a: 0.75 }, None)?;
+                    let chip_text = t.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
+                    let cl = (f.width - chip_w) / 2.0;
+                    let ct = top - 26.0;
+                    let chip_rect = D2D_RECT_F { left: cl, top: ct, right: cl + chip_w, bottom: ct + chip_h };
+                    t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: chip_rect, radiusX: 10.0, radiusY: 10.0 }, &chip_bg);
+                    t.DrawTextLayout(Vector2 { x: cl + 8.0, y: ct + 2.0 }, &chip_layout, &chip_text, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+                t.DrawTextLayout(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                Ok(())
+            })?;
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             Ok(())
         }
+    }
+}
+
+const SHADOW_STEPS: u32 = 7;
+
+/// Draws `paint` into a `size` per-pixel-alpha bitmap and puts it on the layered window `hwnd` at `pos`.
+fn present(target: &ID2D1DCRenderTarget, hwnd: HWND, pos: POINT, size: SIZE, paint: impl FnOnce(&ID2D1DCRenderTarget) -> Result<()>) -> Result<()> {
+    unsafe {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.cx,
+                biHeight: -size.cy, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = DeleteDC(dc); // draw is retried every tick, so don't leak a DC per failure
+                return Err(e);
+            }
+        };
+        let old = SelectObject(dc, bitmap.into());
+
+        let result = (|| {
+            target.BindDC(dc, &RECT { left: 0, top: 0, right: size.cx, bottom: size.cy })?;
+            target.BeginDraw();
+            target.Clear(Some(&D2D1_COLOR_F::default()));
+            let painted = paint(target);
+            target.EndDraw(None, None)?; // always end, even when `paint` failed
+            painted?;
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+            UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&size), Some(dc), Some(&POINT::default()), Default::default(), Some(&blend), ULW_ALPHA)
+        })();
+
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        result
     }
 }
 
@@ -516,7 +643,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_EXITSIZEMOVE => {
             let mut r = RECT::default();
             if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() {
-                push(Input::Moved(Position { x: (r.left + r.right) / 2, y: r.top }));
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                push(Input::Moved(Position { x: (r.left + r.right) / 2, y: r.top + top_margin_px(dpi) }));
             }
             LRESULT(0)
         }
@@ -552,7 +680,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
-/// The gear: a small square that opens the Menu when clicked.
+/// The gear: opens the Menu when clicked. `LyricBar::draw_gear` paints it.
 extern "system" fn gear_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -560,25 +688,6 @@ extern "system" fn gear_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             INPUTS.with_borrow_mut(|v| v.push(Input::OpenMenu));
             LRESULT(0)
         }
-        WM_PAINT => unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut ps);
-            let mut r = RECT::default();
-            let _ = GetClientRect(hwnd, &mut r);
-            let bg = CreateSolidBrush(COLORREF(0x202020));
-            FillRect(dc, &r, bg);
-            let font = CreateFontW(-(r.bottom * 7 / 10), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI Symbol"));
-            let old = SelectObject(dc, font.into());
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0xFFFFFF));
-            let mut gear: Vec<u16> = "\u{2699}".encode_utf16().collect();
-            DrawTextW(dc, &mut gear, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(dc, old);
-            let _ = DeleteObject(font.into());
-            let _ = DeleteObject(bg.into());
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -612,5 +721,15 @@ mod tests {
         assert!(h.gear_visible(false, 1000)); // left at 100, still lingering
         assert!(!h.gear_visible(false, 1100));
         assert!(h.gear_visible(true, 5000)); // back again
+    }
+
+    #[test]
+    fn frame_centres_the_box_and_widens_for_the_chip() {
+        let locked = frame(300.0, 50.0, 0.0, 30.0);
+        assert_eq!(locked, Frame { width: 300.0 + 2.0 * MARGIN_SIDE, height: 30.0 + 50.0 + MARGIN_BOTTOM, box_left: MARGIN_SIDE });
+        // a short lyric: the Unlocked chip is wider than the box, so the window grows and the box stays centred
+        let unlocked = frame(100.0, 50.0, 200.0, 30.0);
+        assert_eq!(unlocked.width, 200.0 + 2.0 * MARGIN_SIDE);
+        assert_eq!(unlocked.box_left, (unlocked.width - 100.0) / 2.0);
     }
 }
