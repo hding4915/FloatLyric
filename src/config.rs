@@ -36,6 +36,8 @@ pub struct Config {
     pub language: Language,
     /// Show Simplified Chinese lyrics and Track Info in Traditional Chinese (files keep the original).
     pub traditional_chinese: bool,
+    /// Search NetEase Cloud Music's unofficial API when LRCLIB has no Synced Lyrics.
+    pub netease_lyrics: bool,
     /// Tap Sync undo rewinds Spotify to a second before the line before the undone one.
     pub tap_undo_rewinds: bool,
     /// Entering Tap Sync rewinds Spotify to the start of the track.
@@ -129,6 +131,7 @@ impl Default for Config {
             theme: Theme::System,
             language: Language::System,
             traditional_chinese: true,
+            netease_lyrics: true,
             tap_undo_rewinds: true,
             tap_sync_from_start: false,
             hotkeys: Hotkeys::default(),
@@ -383,11 +386,12 @@ mod tests {
     fn settings_window_keys_default_and_invalid_values_fall_back() {
         let c = Config::default();
         assert_eq!((c.theme, c.language), (Theme::System, Language::System));
-        assert!(c.traditional_chinese && c.tap_undo_rewinds && !c.tap_sync_from_start);
+        assert!(c.traditional_chinese && c.netease_lyrics && c.tap_undo_rewinds && !c.tap_sync_from_start);
         let c = Config::parse("theme = \"dark\"
 language = \"zh-TW\"
-traditional_chinese = false").unwrap();
-        assert_eq!((c.theme, c.language, c.traditional_chinese), (Theme::Dark, Language::ZhTw, false));
+traditional_chinese = false
+netease_lyrics = false").unwrap();
+        assert_eq!((c.theme, c.language, c.traditional_chinese, c.netease_lyrics), (Theme::Dark, Language::ZhTw, false, false));
         assert_eq!(Config::parse("theme = \"light\"
 language = \"en\"").map(|c| (c.theme, c.language)), Ok((Theme::Light, Language::En)));
         let c = Config::parse("theme = \"purple\"
