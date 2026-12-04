@@ -29,16 +29,46 @@ def separate_vocals(audio: Path) -> Path:
     return vocals
 
 
-def align_lines(vocals: Path, lines: list[str], language: str) -> list[tuple[float, float, str]]:
+Timed = list[tuple[float, float, str]]
+
+
+def _failed(line: tuple[float, float, str]) -> bool:
+    return line[1] - line[0] == 0  # how stable-ts marks a line it could not place
+
+
+def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
+    """`first`, with each failed line's time taken from `retry` when it placed that line between its neighbours."""
+    out = list(first)
+    for i, line in enumerate(first):
+        if not _failed(line) or _failed(retry[i]):
+            continue
+        prev_start = out[i - 1][0] if i else 0.0
+        next_start = first[i + 1][0] if i + 1 < len(first) else float("inf")
+        if prev_start <= retry[i][0] <= next_start:
+            out[i] = retry[i]
+    return out
+
+
+def align_lines(vocals: Path, lines: list[str], language: str) -> Timed:
     """(start, end, line) per line, from its first word's start and last word's end; never segment times."""
     import stable_whisper
 
     model = stable_whisper.load_faster_whisper(WHISPER_MODEL, device="cuda", compute_type="float16")
+    timed = _align(model, vocals, lines, language)
+    if any(map(_failed, timed)):
+        # A long held word (e.g. a sung "Endlessly") can exceed stable-ts's word-duration caps and come back
+        # with zero duration; without the caps it lands, but other lines got worse, so only failed lines take it.
+        retry = _align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None)
+        timed = patch_failed_lines(timed, retry)
+    return timed
+
+
+def _align(model, vocals: Path, lines: list[str], language: str, **options) -> Timed:
     # stable-ts reports an aborted alignment only as a warning.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = model.align(str(vocals), "\n".join(lines), language=language, original_split=True,
-                             regroup=False, failure_threshold=FAILURE_THRESHOLD, verbose=None)
+                             regroup=False, failure_threshold=FAILURE_THRESHOLD, verbose=None, **options)
     aborted = [str(w.message) for w in caught if str(w.message).startswith(("Alignment aborted", "Failed to align text"))]
     if result is None or aborted:
         raise AlignmentError(aborted[0] if aborted else "Failed to align text.")
