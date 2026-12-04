@@ -149,6 +149,14 @@ where
                     config.save();
                     restyle = true;
                 }
+                Input::Resize { width, done } => {
+                    config.config.width = floatlyric::config::clamp_width(width);
+                    lyric_bar.set_width(config.config.width);
+                    shown = None;
+                    if done {
+                        config.save();
+                    }
+                }
                 Input::Wheel(notches) => {
                     config.config.font_size = config.config.wheel_font_size(notches);
                     config.save();

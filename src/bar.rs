@@ -1,8 +1,9 @@
-//! The Lyric Bar: a one-line, always-on-top, layered Win32 window. Text is drawn with
+//! The Lyric Bar: a set-width, always-on-top, layered Win32 window. Text is drawn with
 //! Direct2D + DirectWrite into a per-pixel-alpha bitmap (ADR 0001); DirectWrite's system
 //! font fallback covers CJK, so no fonts are bundled. Manual QA only (spec #1, Testing Decisions).
 //!
-//! Locked: clicks pass through. Unlocked: drag to move, mouse wheel to resize.
+//! Locked: clicks pass through. Unlocked: drag to move, drag a side handle to set the width,
+//! mouse wheel to resize the font.
 //! The Menu opens from the tray icon, or from a gear window that shows while the cursor is over
 //! the bar; the cursor is polled, so this works while Locked too.
 
@@ -24,8 +25,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -34,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
@@ -47,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HWND_TOPMOST, IDC_HAND, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW, MA_NOACTIVATE,
     MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP,
+    WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, HTLEFT, HTRIGHT, WM_CAPTURECHANGED, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
 };
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
@@ -66,6 +67,7 @@ const GEAR_SIZE: f32 = 30.0;
 const GEAR_GAP: f32 = 8.0; // between the box and the gear
 const CHIP_TEXT: &str = "已解鎖・拖曳移動／拉兩側調整寬度";
 const SHADOW_STEPS: u32 = 7; // stacked rings standing in for a blurred shadow
+const GRIP: f32 = 10.0; // how far either side of the box's left/right edge drags the width
 
 pub struct LyricBar {
     hwnd: HWND,
@@ -78,14 +80,14 @@ pub struct LyricBar {
     target: ID2D1DCRenderTarget,
     rgb: [f32; 3],
     background_opacity: f32,
+    /// The box's width in DIPs.
+    width: f32,
     position: Option<Position>,
     locked: bool,
     gear: HWND,
     hover: Hover,
     /// Where the gear was last drawn (x, y, size); `None` forces a redraw.
     gear_drawn: Option<(i32, i32, i32)>,
-    /// The box's screen rect as last drawn; the gear hangs off its right edge.
-    box_rect: Cell<RECT>,
 }
 
 /// The bar's window around its box: the box centred, with margins, and wide enough for the chip
@@ -121,6 +123,8 @@ pub enum Input {
     NextCandidateHotkey,
     /// Dropped after a drag; the bar's new top centre.
     Moved(Position),
+    /// A side handle is being dragged: the new width in DIPs (not yet clamped); `done` on release.
+    Resize { width: f32, done: bool },
     /// Mouse-wheel notches over the Unlocked bar; positive is away from the user.
     Wheel(i32),
     /// The tray icon or the gear was clicked; call `open_menu`.
@@ -148,6 +152,10 @@ thread_local! {
     static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
     /// Wheel delta not yet worth a notch (precision touchpads send small steps).
     static WHEEL: Cell<i32> = const { Cell::new(0) };
+    /// The box's screen rect as last drawn: the gear hangs off its right edge, the width grips sit on its sides.
+    static BOX: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
+    /// A side handle is being dragged.
+    static RESIZING: Cell<bool> = const { Cell::new(false) };
 }
 
 impl LyricBar {
@@ -237,9 +245,9 @@ impl LyricBar {
                 dashed,
                 dwrite,
                 target,
-                box_rect: Cell::default(),
                 rgb: config.rgb().unwrap_or([1.0; 3]),
                 background_opacity: config.background_opacity,
+                width: config.width,
                 position: config.position,
                 locked: true,
                 gear,
@@ -254,6 +262,7 @@ impl LyricBar {
         self.format = text_format(&self.dwrite, config)?;
         self.rgb = config.rgb().unwrap_or([1.0; 3]);
         self.background_opacity = config.background_opacity;
+        self.width = config.width;
         self.gear_drawn = None; // the gear shares the box's opacity
         self.position = config.position;
         Ok(())
@@ -283,6 +292,11 @@ impl LyricBar {
         }
     }
 
+    /// The box's width in DIPs while a side handle is dragged; the next `show` draws it.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
     pub fn locked(&self) -> bool {
         self.locked
     }
@@ -305,7 +319,7 @@ impl LyricBar {
             let mut cursor = POINT::default();
             let ok = shown && GetCursorPos(&mut cursor).is_ok();
             let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
-            let bar = self.box_rect.get();
+            let bar = BOX.get();
             let size = (GEAR_SIZE * scale).round() as i32;
             let left = bar.right + (GEAR_GAP * scale).round() as i32;
             let top = (bar.top + bar.bottom - size) / 2;
@@ -417,13 +431,9 @@ impl LyricBar {
             let scale = dpi / 96.0;
             let mut work = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
-            let max_w = (work.right - work.left) as f32 * 0.9 / scale - 2.0 * PAD_X;
-
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.dwrite.CreateTextLayout(&wide, &self.format, max_w, f32::MAX)?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut m)?;
-            let (w_dip, h_dip) = (m.width.min(max_w) + 2.0 * PAD_X, m.height + 2.0 * PAD_Y);
+            let w_dip = self.width.min((work.right - work.left) as f32 * 0.9 / scale);
+            let (layout, text_h) = lyric_layout(&self.dwrite, &self.format, text, w_dip - 2.0 * PAD_X)?;
+            let h_dip = text_h + 2.0 * PAD_Y;
 
             let chip: Vec<u16> = CHIP_TEXT.encode_utf16().collect();
             let chip_layout = self.dwrite.CreateTextLayout(&chip, &self.chip_format, f32::MAX, f32::MAX)?;
@@ -443,7 +453,7 @@ impl LyricBar {
                 },
             };
             let (bx, by) = (pos.x + (f.box_left * scale).round() as i32, pos.y + top_px);
-            self.box_rect.set(RECT { left: bx, top: by, right: bx + (w_dip * scale).round() as i32, bottom: by + (h_dip * scale).round() as i32 });
+            BOX.set(RECT { left: bx, top: by, right: bx + (w_dip * scale).round() as i32, bottom: by + (h_dip * scale).round() as i32 });
 
             present(&self.target, self.hwnd, pos, size, |t| {
                 let [br, bg, bb] = BOX_RGB;
@@ -480,7 +490,7 @@ impl LyricBar {
                     let o = 3.0; // the dashed edge sits just outside the box
                     let dash = D2D_RECT_F { left: rect.left - o, top: rect.top - o, right: rect.right + o, bottom: rect.bottom + o };
                     t.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dash, radiusX: CORNER + o, radiusY: CORNER + o }, &white, 1.5, &self.dashed);
-                    // shortcut: handles (and the chip's "拉兩側調整寬度") are visual only, make them drag the width in #15.
+                    // the grips that drag the width (`GRIP`, wndproc) cover these
                     let hh = 28.0f32.min(h_dip);
                     let ht = top + (h_dip - hh) / 2.0;
                     for hl in [rect.left - 7.0, rect.right + 1.0] {
@@ -614,6 +624,23 @@ pub fn report_error(text: &str) {
     message(text, MB_OK | MB_ICONWARNING);
 }
 
+const MAX_LINES: usize = 3;
+
+/// `text` wrapped to `width` DIPs, at most `MAX_LINES` lines (the last one cut with "…"), and its height.
+fn lyric_layout(dwrite: &IDWriteFactory, format: &IDWriteTextFormat, text: &str, width: f32) -> Result<(IDWriteTextLayout, f32)> {
+    unsafe {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let layout = dwrite.CreateTextLayout(&wide, format, width, f32::MAX)?;
+        let mut count = 0;
+        let _ = layout.GetLineMetrics(None, &mut count); // fails with "buffer too small", giving the count
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); count as usize];
+        layout.GetLineMetrics(Some(&mut lines), &mut count)?;
+        let height = lines.iter().take(MAX_LINES).map(|l| l.height).sum();
+        layout.SetMaxHeight(height)?; // past it, the trimming set in `text_format` ends the last line with "…"
+        Ok((layout, height))
+    }
+}
+
 fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
     unsafe {
         let font: Vec<u16> = config.font.encode_utf16().chain([0]).collect();
@@ -627,7 +654,8 @@ fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFo
             config.font_size,
             w!(""),
         )?;
-        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format)?;
         format.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
         Ok(format)
@@ -649,8 +677,32 @@ pub fn pump_messages() -> Vec<Input> {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let push = |i| INPUTS.with_borrow_mut(|v| v.push(i));
     match msg {
-        // Only reached while Unlocked (Locked is WS_EX_TRANSPARENT): the whole bar is a drag handle.
-        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        // Only reached while Unlocked (Locked is WS_EX_TRANSPARENT): the box's sides drag the width
+        // (HTLEFT/HTRIGHT also give the ↔ cursor), the rest of the bar moves it.
+        WM_NCHITTEST => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let b = BOX.get();
+            let grip = (GRIP * unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0).round() as i32;
+            LRESULT(if (x - b.left).abs() <= grip { HTLEFT } else if (x - b.right).abs() <= grip { HTRIGHT } else { HTCAPTION } as isize)
+        }
+        // Not DefWindowProc's sizing loop: it would stretch the layered bitmap and resize the height too.
+        WM_NCLBUTTONDOWN if matches!(wparam.0 as u32, HTLEFT | HTRIGHT) => {
+            RESIZING.set(true);
+            unsafe { SetCapture(hwnd) };
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE if RESIZING.get() => {
+            push(Input::Resize { width: dragged_width(hwnd), done: false });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP if RESIZING.get() => {
+            let _ = unsafe { ReleaseCapture() }; // WM_CAPTURECHANGED finishes the drag
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED if RESIZING.replace(false) => {
+            push(Input::Resize { width: dragged_width(hwnd), done: true });
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
             let mut r = RECT::default();
             if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() {
@@ -689,6 +741,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// The box's width, kept centred, with its side under the cursor.
+fn dragged_width(hwnd: HWND) -> f32 {
+    let mut cursor = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut cursor) };
+    let b = BOX.get();
+    let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    (2 * (cursor.x - (b.left + b.right) / 2)).abs() as f32 / scale
 }
 
 /// The gear: opens the Menu when clicked. `LyricBar::draw_gear` paints it.
@@ -732,6 +793,22 @@ mod tests {
         assert!(h.gear_visible(false, 1000)); // left at 100, still lingering
         assert!(!h.gear_visible(false, 1100));
         assert!(h.gear_visible(true, 5000)); // back again
+    }
+
+    #[test]
+    fn long_lines_wrap_to_at_most_three_lines() {
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
+        let format = text_format(&dwrite, &Config::default()).unwrap();
+        let lines = |text: &str| {
+            let (layout, height) = lyric_layout(&dwrite, &format, text, 300.0).unwrap();
+            let mut m = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut m) }.unwrap();
+            assert!(m.height <= height + 0.5, "drawn text ({}) taller than the box ({height})", m.height);
+            height
+        };
+        let one = lines("短"); // CJK fallback fonts have taller lines than Segoe UI
+        assert!((lines("一二三四五六七八九十一二三四五六七八九十") / one - 2.0).abs() < 0.1);
+        assert!((lines(&"很長的歌詞".repeat(100)) / one - 3.0).abs() < 0.1);
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub struct Config {
     pub color: String,
     /// 0.0 (none) to 1.0 (opaque).
     pub background_opacity: f32,
+    /// The Lyric Bar's width in DIPs; longer lines wrap. Dragging its side handles while Unlocked changes it.
+    pub width: f32,
     /// The Lyric Extractor program. Unset: no "generate lyrics for this track" in the Menu.
     pub lyric_extractor: Option<PathBuf>,
     /// Where the Lyric Bar was dragged to: its top centre, in screen pixels. Unset: above the taskbar.
@@ -58,6 +60,7 @@ impl Default for Config {
             font_size: 28.0,
             color: "#FFFFFF".into(),
             background_opacity: 0.62,
+            width: 640.0,
             lyric_extractor: None,
             position: None,
             lyrics_folder: None,
@@ -83,6 +86,14 @@ impl Default for Hotkeys {
 
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 120.0;
+/// Narrower and a CJK line at the default font size wraps every few characters.
+pub const MIN_WIDTH: f32 = 240.0;
+pub const MAX_WIDTH: f32 = 4000.0;
+
+/// A dragged width, kept in range.
+pub fn clamp_width(width: f32) -> f32 {
+    width.clamp(MIN_WIDTH, MAX_WIDTH)
+}
 
 impl Config {
     /// Missing keys take their defaults. Anything invalid is an error, so the caller can keep
@@ -91,6 +102,9 @@ impl Config {
         let c: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&c.font_size) {
             return Err(format!("font_size must be {MIN_FONT_SIZE}–{MAX_FONT_SIZE}"));
+        }
+        if !(MIN_WIDTH..=MAX_WIDTH).contains(&c.width) {
+            return Err(format!("width must be {MIN_WIDTH}–{MAX_WIDTH}"));
         }
         if !(0.0..=1.0).contains(&c.background_opacity) {
             return Err("background_opacity must be 0.0–1.0".into());
@@ -197,6 +211,9 @@ mod tests {
             "[hotkeys]\ntap_next = \"Ctrl+Alt+Space\"",
             "fnot_size = 30", // typo
             "position = { x = 1 }",
+            "width = 50",
+            "width = 99999",
+            "width = \"wide\"",
             "this is not toml",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad:?} should be rejected");
@@ -205,8 +222,18 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let c = Config { font_size: 34.0, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
+        let c = Config { font_size: 34.0, width: 812.5, lyric_extractor: Some(r"C:\Tools\extractor.exe".into()), position: Some(Position { x: 960, y: -20 }), lyrics_folder: Some(r"D:\Music\歌詞".into()), ..Config::default() };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
+    }
+
+    #[test]
+    fn width_defaults_and_is_kept_in_range() {
+        assert_eq!(Config::default().width, 640.0);
+        assert_eq!(Config::parse("width = 900").unwrap().width, 900.0);
+        assert_eq!(Config::parse(&format!("width = {MIN_WIDTH}")).unwrap().width, MIN_WIDTH);
+        assert_eq!(clamp_width(10.0), MIN_WIDTH);
+        assert_eq!(clamp_width(1e6), MAX_WIDTH);
+        assert_eq!(clamp_width(500.0), 500.0);
     }
 
     #[test]
