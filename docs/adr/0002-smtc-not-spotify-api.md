@@ -4,4 +4,4 @@ We read the current track and playback position from Windows' System Media Trans
 
 ## Consequences
 
-Only playback in the Spotify desktop app on this PC is visible. Phone or Spotify Connect playback on other devices is not. Lyrics come from LRCLIB and Local Lyrics, never from Spotify's internal (ToS-restricted) lyrics endpoint.
+Only playback in the Spotify desktop app on this PC is visible. Phone or Spotify Connect playback on other devices is not. Lyrics come from LRCLIB, NetEase (ADR 0004) and Local Lyrics, never from Spotify's internal (ToS-restricted) lyrics endpoint.
