@@ -238,7 +238,8 @@ to
             }
         }
         lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
-        // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was
+        // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was.
+        // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
         std::thread::sleep(Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
     }
 }

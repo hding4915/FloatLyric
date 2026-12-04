@@ -730,7 +730,7 @@ fn marquee_offset(overflow: f32, elapsed_ms: i64) -> f32 {
 fn info_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {
     unsafe {
         let font: Vec<u16> = config.font.encode_utf16().chain([0]).collect();
-        let size = (config.font_size * 0.55).max(config::MIN_FONT_SIZE); // 12 to 22 in the design
+        let size = (config.font_size * 0.55).max(config::MIN_FONT_SIZE); // the design: 12px info under a 22px lyric
         let format = dwrite.CreateTextFormat(PCWSTR(font.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let ellipsis = dwrite.CreateEllipsisTrimmingSign(&format)?;
