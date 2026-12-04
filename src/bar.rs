@@ -384,9 +384,9 @@ impl LyricBar {
 
     /// Shows the Menu at the cursor; the chosen item arrives from the next `pump_messages`.
     /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
-    /// `edit_lyrics`: whether "edit lyrics file" is enabled (the track has a Local Lyrics file).
-    /// `search_lyrics`: whether "search lyrics on the web" is enabled (a track is playing).
-    pub fn open_menu(&self, generate_lyrics: Option<bool>, edit_lyrics: bool, search_lyrics: bool) {
+    /// `has_track`: whether the items for the current track ("edit lyrics file", "search lyrics on
+    /// the web") are enabled.
+    pub fn open_menu(&self, generate_lyrics: Option<bool>, has_track: bool) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
@@ -405,8 +405,8 @@ impl LyricBar {
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
             let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
             let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
-            let _ = AppendMenuW(menu, MF_STRING | if edit_lyrics { MF_ENABLED } else { MF_GRAYED }, EDIT_LYRICS, w!("Edit lyrics file"));
-            let _ = AppendMenuW(menu, MF_STRING | if search_lyrics { MF_ENABLED } else { MF_GRAYED }, SEARCH_LYRICS, w!("Search lyrics on the web"));
+            let _ = AppendMenuW(menu, MF_STRING | if has_track { MF_ENABLED } else { MF_GRAYED }, EDIT_LYRICS, w!("Edit lyrics file"));
+            let _ = AppendMenuW(menu, MF_STRING | if has_track { MF_ENABLED } else { MF_GRAYED }, SEARCH_LYRICS, w!("Search lyrics on the web"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));

@@ -22,6 +22,16 @@ impl LyricsFolder {
         self.0.join(name)
     }
 
+    /// `track`'s lyrics file, created empty (with the folder) when missing; an existing one is left as is.
+    pub fn create_if_missing(&self, track: &Track) -> std::io::Result<PathBuf> {
+        let path = self.path(track);
+        std::fs::create_dir_all(&self.0)?;
+        match std::fs::File::create_new(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+            _ => Ok(path),
+        }
+    }
+
     fn lyric_files(&self) -> impl Iterator<Item = PathBuf> {
         std::fs::read_dir(&self.0)
             .into_iter()
@@ -105,5 +115,21 @@ mod tests {
         assert!(old.0.join("notes.txt").exists(), "only lyrics move");
         let _ = fs::remove_dir_all(&old.0);
         let _ = fs::remove_dir_all(new.parent().unwrap());
+    }
+
+    #[test]
+    fn create_if_missing_makes_an_empty_file_and_never_touches_an_existing_one() {
+        let folder = LyricsFolder(temp_dir("create").join("nested"));
+        let track = Track { title: "What?".into(), artist: "A".into(), duration_ms: 0 };
+
+        let path = folder.create_if_missing(&track).unwrap();
+        assert_eq!(path, folder.path(&track));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "", "a missing folder is created too");
+        assert_eq!(folder.load(&track), None, "an empty file is no lyrics yet");
+
+        fs::write(&path, "[00:01.00]kept").unwrap();
+        folder.create_if_missing(&track).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[00:01.00]kept");
+        let _ = fs::remove_dir_all(folder.0.parent().unwrap());
     }
 }

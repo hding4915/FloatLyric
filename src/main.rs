@@ -192,14 +192,18 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     restyle = true;
                 }
                 Input::OpenMenu => {
-                    let editable = core.track().is_some_and(|t| store.path(t).is_file());
-                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), editable, core.track().is_some());
+                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), core.track().is_some());
                 }
                 Input::EditLyrics => {
                     if let Some(track) = core.track() {
-                        let path = store.path(track);
-                        bar::open_file(&path);
-                        editing = Some((track.clone(), path.clone(), modified(&path)));
+                        // A new empty file is where lyrics found elsewhere get pasted; saved text becomes Plain Lyrics.
+                        match store.create_if_missing(track) {
+                            Ok(path) => {
+                                bar::open_file(&path);
+                                editing = Some((track.clone(), path.clone(), modified(&path)));
+                            }
+                            Err(e) => bar::report_error(&format!("Creating the lyrics file for {} failed: {e}", track.title)),
+                        }
                     }
                 }
                 Input::SearchLyrics => {
