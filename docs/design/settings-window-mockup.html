@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings Window Mockup</title>
+<style>
+  :root {
+    --page:#f4f4f2; --ink:#1d1d1f; --muted:#6b6b70; --rule:#dcdcd8; --accent:#1ed760;
+    --font:"Segoe UI Variable Text","Segoe UI","Microsoft JhengHei UI","Yu Gothic UI",system-ui,sans-serif;
+    --mono:"Cascadia Mono",Consolas,"Microsoft JhengHei UI",monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --page:#161618; --ink:#ececee; --muted:#9a9aa0; --rule:#2c2c30; } }
+  :root[data-theme="dark"] { --page:#161618; --ink:#ececee; --muted:#9a9aa0; --rule:#2c2c30; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 var(--font); }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .lead { color:var(--muted); margin:0 0 16px; }
+  .picker { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px; }
+  .picker button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--rule); background:transparent; color:var(--ink); cursor:pointer; text-align:left; }
+  .picker button[aria-pressed="true"] { border-color:var(--ink); font-weight:600; }
+  .picker small { display:block; color:var(--muted); font-weight:400; }
+  .notes { color:var(--muted); font-size:13px; margin:12px 0 0; padding-left:18px; }
+
+  /* ---------- window shell ---------- */
+  .win { --bg:#202024; --panel:#2a2a2f; --line:#3a3a40; --fg:#f2f2f4; --dim:#a0a0a8; --hi:var(--accent); --field:#18181b; --radius:10px;
+         width:100%; max-width:860px; height:560px; display:flex; flex-direction:column; border-radius:var(--radius);
+         overflow:hidden; background:var(--bg); color:var(--fg); box-shadow:0 18px 50px rgba(0,0,0,.35); border:1px solid var(--line); }
+  .titlebar { height:36px; flex:none; display:flex; align-items:center; gap:8px; padding:0 0 0 12px; font-size:12px; color:var(--dim); }
+  .titlebar .logo { width:14px; height:14px; border-radius:4px; background:var(--hi); }
+  .titlebar .sp { flex:1; }
+  .titlebar .tb { width:44px; height:36px; display:grid; place-items:center; }
+  .body { flex:1; display:flex; min-height:0; }
+  nav { width:176px; flex:none; padding:8px; display:flex; flex-direction:column; gap:2px; }
+  nav button { font:inherit; color:var(--fg); background:transparent; border:0; text-align:left; padding:8px 12px; border-radius:6px; cursor:pointer; display:flex; gap:10px; align-items:center; position:relative; }
+  nav button:hover { background:rgba(255,255,255,.06); }
+  nav button[aria-selected="true"] { background:rgba(255,255,255,.09); font-weight:600; }
+  nav button[aria-selected="true"]::before { content:""; position:absolute; left:0; top:9px; bottom:9px; width:3px; border-radius:2px; background:var(--hi); }
+  nav .ic { width:18px; text-align:center; opacity:.85; }
+  .content { flex:1; min-width:0; overflow:auto; padding:16px 22px 22px; }
+  .pane { display:none; } .pane.on { display:block; }
+  .pane h2 { font-size:20px; margin:0 0 14px; font-weight:600; }
+  .group { background:var(--panel); border:1px solid var(--line); border-radius:8px; margin-bottom:12px; }
+  .row { display:flex; align-items:center; gap:12px; padding:10px 14px; border-top:1px solid var(--line); min-height:46px; }
+  .row:first-child { border-top:0; }
+  .row .lbl { flex:1; min-width:0; } .row .lbl small { display:block; color:var(--dim); font-size:12px; }
+  .gtitle { font-size:12px; color:var(--dim); margin:16px 0 6px 2px; font-weight:600; letter-spacing:.02em; }
+  .sw { width:40px; height:20px; border-radius:10px; border:1px solid var(--dim); position:relative; flex:none; }
+  .sw::after { content:""; position:absolute; width:12px; height:12px; border-radius:50%; background:var(--dim); top:3px; left:4px; }
+  .sw.on { background:var(--hi); border-color:var(--hi); } .sw.on::after { background:#0b0b0c; left:23px; }
+  .btn { font:inherit; font-size:13px; color:var(--fg); background:rgba(255,255,255,.07); border:1px solid var(--line); border-radius:6px; padding:5px 12px; cursor:pointer; white-space:nowrap; }
+  .btn.pri { background:var(--hi); color:#0b0b0c; border-color:transparent; font-weight:600; }
+  .field { background:var(--field); border:1px solid var(--line); border-bottom-color:var(--dim); border-radius:6px; padding:5px 10px; color:var(--fg); font:inherit; font-size:13px; min-width:0; }
+  .path { flex:1; max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); font-family:var(--mono); font-size:12px; }
+  .slider { width:140px; height:4px; border-radius:2px; background:var(--line); position:relative; }
+  .slider i { position:absolute; inset:0 auto 0 0; width:var(--v); background:var(--hi); border-radius:2px; }
+  .slider i::after { content:""; position:absolute; right:-7px; top:-5px; width:14px; height:14px; border-radius:50%; background:var(--fg); }
+  .chip { display:inline-block; font-size:11px; padding:1px 7px; border-radius:9px; border:1px solid var(--line); color:var(--dim); }
+  .chip.g { color:var(--hi); border-color:var(--hi); }
+  .track { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+  .track b { font-weight:600; } .track span { color:var(--dim); }
+  .toolbar { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .toolbar .sp { flex:1; }
+  .editor { font-family:var(--mono); font-size:13px; background:var(--field); border:1px solid var(--line); border-radius:6px; padding:8px 0; height:300px; overflow:auto; white-space:pre; }
+  .editor div { padding:1px 12px; } .editor .t { color:var(--hi); } .editor .cur { background:rgba(30,215,96,.12); }
+  .lines { background:var(--field); border:1px solid var(--line); border-radius:6px; height:270px; overflow:auto; }
+  .ln { display:grid; grid-template-columns:22px 74px 74px 1fr; gap:8px; align-items:center; padding:4px 10px; font-size:13px; border-top:1px solid rgba(255,255,255,.04); }
+  .ln .tm { font-family:var(--mono); color:var(--dim); }
+  .ln .nt { font-family:var(--mono); color:var(--hi); }
+  .ln.sel { background:rgba(30,215,96,.13); } .ln.playing .tx::before { content:"♪ "; color:var(--hi); }
+  .ln.head { color:var(--dim); font-size:12px; border:0; }
+  .shiftbar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:10px; }
+  .shiftbar .lbl { color:var(--dim); font-size:13px; margin-right:4px; }
+  .hk { font-family:var(--mono); font-size:12px; min-width:130px; text-align:center; }
+  .hk.rec { border-color:var(--hi); color:var(--hi); }
+  .warn { color:#ff8a7a; font-size:12px; }
+  .tap { text-align:center; padding:22px 10px 16px; }
+  .tap .prev { color:var(--dim); font-size:14px; } .tap .prev em { font-style:normal; font-family:var(--mono); font-size:12px; margin-left:8px; }
+  .tap .next { font-size:24px; font-weight:600; margin:10px 0; } .tap .next::before { content:"▶ "; color:var(--hi); }
+  .tap .after { color:var(--dim); font-size:14px; }
+  .tapbtns { display:flex; gap:10px; justify-content:center; margin:6px 0 12px; flex-wrap:wrap; }
+  .tapbtns .btn { padding:9px 18px; font-size:14px; } .tapbtns kbd { font-family:var(--mono); font-size:11px; opacity:.7; margin-left:6px; }
+  .progress { height:4px; background:var(--line); border-radius:2px; margin:0 0 12px; } .progress i { display:block; height:100%; width:32%; background:var(--hi); border-radius:2px; }
+  .hint { color:var(--dim); font-size:12px; margin:8px 2px 0; }
+
+  /* ---------- A: dark glass, matches the Lyric Bar ---------- */
+  .win.A { --bg:rgba(24,24,28,.94); --panel:rgba(255,255,255,.045); --line:rgba(255,255,255,.09); --field:rgba(0,0,0,.28); --radius:12px;
+           backdrop-filter:blur(20px); background:linear-gradient(160deg,rgba(38,38,46,.96),rgba(18,18,22,.96)); }
+  .win.A nav { background:rgba(0,0,0,.18); border-right:1px solid var(--line); }
+
+  /* ---------- B: Windows 11 Settings look ---------- */
+  .win.B { --bg:#f3f3f3; --panel:#fbfbfb; --line:#e5e5e5; --fg:#1b1b1b; --dim:#5f5f5f; --field:#ffffff; --hi:#0067c0; --radius:8px; }
+  .win.B nav button:hover { background:rgba(0,0,0,.04); } .win.B nav button[aria-selected="true"] { background:rgba(0,0,0,.06); }
+  .win.B .btn { background:#fdfdfd; color:var(--fg); } .win.B .btn.pri { background:var(--hi); color:#fff; }
+  .win.B .sw.on::after { background:#fff; }
+  .win.B .ln { border-top-color:rgba(0,0,0,.05); } .win.B .ln.sel, .win.B .editor .cur { background:rgba(0,103,192,.10); }
+  .win.B .slider i::after { background:var(--hi); border:3px solid #fff; box-shadow:0 0 0 1px var(--line); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .win.B { --bg:#202020; --panel:#2b2b2b; --line:#1d1d1d; --fg:#fff; --dim:#c5c5c5; --field:#1f1f1f; --hi:#4cc2ff; } }
+  :root[data-theme="dark"] .win.B { --bg:#202020; --panel:#2b2b2b; --line:#1d1d1d; --fg:#fff; --dim:#c5c5c5; --field:#1f1f1f; --hi:#4cc2ff; }
+
+  /* ---------- C: compact dialog, top tabs, native controls ---------- */
+  .win.C { --bg:#f0f0f0; --panel:#fff; --line:#d0d0d0; --fg:#000; --dim:#555; --field:#fff; --hi:#0078d4; --radius:6px; max-width:640px; height:520px; font-size:13px; }
+  .win.C .body { flex-direction:column; }
+  .win.C nav { width:auto; flex-direction:row; padding:6px 10px 0; gap:0; border-bottom:1px solid var(--line); }
+  .win.C nav button { border-radius:4px 4px 0 0; padding:6px 12px; border:1px solid transparent; border-bottom:0; margin-bottom:-1px; }
+  .win.C nav button[aria-selected="true"] { background:var(--panel); border-color:var(--line); font-weight:400; }
+  .win.C nav button[aria-selected="true"]::before, .win.C nav .ic { display:none; }
+  .win.C .content { background:var(--panel); padding:12px 14px; }
+  .win.C .pane h2 { display:none; }
+  .win.C .group { border-radius:0; background:transparent; border:0; border-top:1px solid var(--line); margin:0; }
+  .win.C .group:first-of-type { border-top:0; }
+  .win.C .row { border:0; min-height:34px; padding:4px 2px; }
+  .win.C .gtitle { margin:10px 0 2px; color:var(--hi); }
+  .win.C .sw { width:14px; height:14px; border-radius:2px; border-color:#333; } .win.C .sw::after { display:none; }
+  .win.C .sw.on { background:var(--hi); border-color:var(--hi); } .win.C .sw.on::before { content:"✓"; color:#fff; font-size:11px; position:absolute; left:2px; top:-2px; }
+  .win.C .btn { background:#e1e1e1; color:#000; border-color:#adadad; border-radius:3px; } .win.C .btn.pri { background:#e1e1e1; color:#000; border-color:var(--hi); font-weight:400; }
+  .win.C .field { border-radius:0; border-color:#7a7a7a; }
+  .win.C .ln { border-top-color:#eee; } .win.C .ln.sel, .win.C .editor .cur { background:#cce8ff; }
+  .win.C .editor, .win.C .lines { border-radius:0; }
+  .win.C .slider i::after { border-radius:2px; width:8px; right:-4px; background:var(--hi); }
+  .win.C .titlebar { background:#fff; color:#000; }
+
+  @media (max-width:640px) { .win { height:auto; } .body { flex-direction:column; } nav { width:auto; flex-direction:row; overflow-x:auto; } nav button[aria-selected="true"]::before { display:none; } .content { overflow:visible; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>FloatLyric 設定視窗：三種風格</h1>
+  <p class="lead">已選定：A 當深色主題、B 當淺色主題，使用者可選（預設跟隨系統）。C 未採用。</p>
+  <p class="lead">按下面的按鈕切換風格，視窗左側（C 是上方）的分頁可以點。內容五頁都一樣，只差外觀。</p>
+  <div class="picker" role="group" aria-label="風格">
+    <button data-style="A" aria-pressed="true">A　深色霧面<small>跟 Lyric Bar 同一套</small></button>
+    <button data-style="B" aria-pressed="false">B　Windows 11 設定<small>淺／深色跟系統</small></button>
+    <button data-style="C" aria-pressed="false">C　精簡對話框<small>上方分頁、原生控制項</small></button>
+  </div>
+
+  <div class="win A" id="win">
+    <div class="titlebar"><span class="logo"></span>FloatLyric 設定<span class="sp"></span><span class="tb">–</span><span class="tb">✕</span></div>
+    <div class="body">
+      <nav role="tablist" aria-label="設定分頁">
+        <button role="tab" data-pane="general" aria-selected="true"><span class="ic">⚙</span>一般</button>
+        <button role="tab" data-pane="lyrics" aria-selected="false"><span class="ic">✎</span>編輯歌詞</button>
+        <button role="tab" data-pane="timing" aria-selected="false"><span class="ic">⇆</span>時間調整</button>
+        <button role="tab" data-pane="tap" aria-selected="false"><span class="ic">◉</span>Tap Sync</button>
+        <button role="tab" data-pane="keys" aria-selected="false"><span class="ic">⌨</span>快捷鍵</button>
+      </nav>
+      <div class="content">
+
+        <section class="pane on" id="general">
+          <h2>一般</h2>
+          <div class="group">
+            <div class="row"><div class="lbl">顯示 Lyric Bar</div><span class="sw on"></span></div>
+            <div class="row"><div class="lbl">Locked<small>點擊會穿透，不能拖曳</small></div><span class="sw on"></span></div>
+            <div class="row"><div class="lbl">暫停時隱藏</div><span class="sw"></span></div>
+            <div class="row"><div class="lbl">開機時啟動</div><span class="sw on"></span></div>
+          </div>
+          <div class="gtitle">外觀</div>
+          <div class="group">
+            <div class="row"><div class="lbl">設定視窗主題<small>深色 = 風格 A，淺色 = 風格 B</small></div><span class="field">跟隨系統 ▾</span></div>
+            <div class="row"><div class="lbl">字型</div><span class="field">Microsoft JhengHei UI ▾</span></div>
+            <div class="row"><div class="lbl">字級</div><div class="slider" style="--v:45%"><i></i></div><span class="chip">22</span></div>
+            <div class="row"><div class="lbl">文字顏色</div><span class="field" style="display:flex;gap:8px;align-items:center"><i style="width:14px;height:14px;border-radius:3px;background:#fff;border:1px solid #888"></i>#FFFFFF</span></div>
+            <div class="row"><div class="lbl">背景不透明度</div><div class="slider" style="--v:55%"><i></i></div><span class="chip">55%</span></div>
+            <div class="row"><div class="lbl">最多行數<small>歌詞太長時換行，最多幾行</small></div><span class="field">3 ▾</span></div>
+          </div>
+          <div class="gtitle">檔案</div>
+          <div class="group">
+            <div class="row"><div class="lbl">歌詞資料夾</div><span class="path">%APPDATA%\FloatLyric\lyrics</span><button class="btn">變更…</button></div>
+            <div class="row"><div class="lbl">Lyric Extractor</div><span class="path">E:\t3code\FloatLyric\extractor\extractor.cmd</span><button class="btn">選擇…</button></div>
+            <div class="row"><div class="lbl">config.toml<small>這裡沒有的設定，仍可直接改檔案</small></div><button class="btn">開啟</button></div>
+          </div>
+        </section>
+
+        <section class="pane" id="lyrics">
+          <h2>編輯歌詞</h2>
+          <div class="track"><b>塵外客</b><span>鳴潮先約電台 · 3:42</span><span class="chip g">NetEase</span></div>
+          <div class="toolbar">
+            <button class="btn">下一個候選</button><button class="btn">上網搜尋</button><button class="btn">產生時間軸</button>
+            <span class="sp"></span><button class="btn">還原</button><button class="btn pri">儲存</button>
+          </div>
+          <div class="editor" contenteditable="true" spellcheck="false"><div><span class="t">[offset:+500]</span></div><div><span class="t">[00:12.40]</span> 風起時 誰在山外等</div><div><span class="t">[00:17.85]</span> 一盞燈 照不見歸人</div><div class="cur"><span class="t">[00:23.10]</span> 塵外客 不問來路深</div><div><span class="t">[00:28.62]</span> 酒一杯 敬半生浮沉</div><div><span class="t">[00:34.05]</span> 月照江 江照我孤身</div><div><span class="t">[00:39.70]</span> 回頭看 已是夢中人</div><div><span class="t">[00:45.12]</span> 若相逢 莫問舊時痕</div><div><span class="t">[00:50.88]</span> 一聲笑 散作滿天雲</div><div><span class="t">[00:56.30]</span> 千山外 有人仍未醒</div><div><span class="t">[01:01.94]</span> 風過處 落花不留聲</div></div>
+          <p class="hint">直接改文字和時間，存檔後會變成 Local Lyrics。綠底是正在唱的那句。</p>
+        </section>
+
+        <section class="pane" id="timing">
+          <h2>時間調整</h2>
+          <div class="track"><b>塵外客</b><span>整首 Offset</span><button class="btn">−0.5</button><span class="chip g">+0.5 s</span><button class="btn">+0.5</button></div>
+          <div class="lines" role="listbox" aria-label="歌詞行">
+            <div class="ln head"><span></span><span>原時間</span><span>調整後</span><span>歌詞</span></div>
+            <div class="ln"><span>☐</span><span class="tm">00:12.40</span><span class="tm">00:12.40</span><span class="tx">風起時 誰在山外等</span></div>
+            <div class="ln"><span>☐</span><span class="tm">00:17.85</span><span class="tm">00:17.85</span><span class="tx">一盞燈 照不見歸人</span></div>
+            <div class="ln sel playing"><span>☑</span><span class="tm">00:23.10</span><span class="nt">00:24.30</span><span class="tx">塵外客 不問來路深</span></div>
+            <div class="ln sel"><span>☑</span><span class="tm">00:28.62</span><span class="nt">00:29.82</span><span class="tx">酒一杯 敬半生浮沉</span></div>
+            <div class="ln sel"><span>☑</span><span class="tm">00:34.05</span><span class="nt">00:35.25</span><span class="tx">月照江 江照我孤身</span></div>
+            <div class="ln sel"><span>☑</span><span class="tm">00:39.70</span><span class="nt">00:40.90</span><span class="tx">回頭看 已是夢中人</span></div>
+            <div class="ln"><span>☐</span><span class="tm">00:45.12</span><span class="tm">00:45.12</span><span class="tx">若相逢 莫問舊時痕</span></div>
+            <div class="ln"><span>☐</span><span class="tm">00:50.88</span><span class="tm">00:50.88</span><span class="tx">一聲笑 散作滿天雲</span></div>
+            <div class="ln"><span>☐</span><span class="tm">00:56.30</span><span class="tm">00:56.30</span><span class="tx">千山外 有人仍未醒</span></div>
+          </div>
+          <div class="shiftbar"><span class="lbl">選取的 4 行：</span><button class="btn">−0.5</button><button class="btn">−0.1</button><span class="field">+1.20 s</span><button class="btn">+0.1</button><button class="btn">+0.5</button><span style="flex:1"></span><button class="btn">取消</button><button class="btn pri">套用</button></div>
+          <p class="hint">點第一行、Shift+點最後一行選取一段。雙擊某一行，Spotify 會跳到那句試聽。</p>
+        </section>
+
+        <section class="pane" id="tap">
+          <h2>Tap Sync</h2>
+          <div class="track"><b>塵外客</b><span>鳴潮先約電台</span><span class="chip">12 / 38</span></div>
+          <div class="progress"><i></i></div>
+          <div class="group tap">
+            <div class="prev">一盞燈 照不見歸人<em>00:17.85</em></div>
+            <div class="next">塵外客 不問來路深</div>
+            <div class="after">酒一杯 敬半生浮沉</div>
+          </div>
+          <div class="tapbtns">
+            <button class="btn">⟲ 上一步<kbd>Ctrl+Alt+U</kbd></button>
+            <button class="btn pri">● 這句開始<kbd>Ctrl+Alt+J</kbd></button>
+            <button class="btn">離開（不存）</button>
+          </div>
+          <div class="group">
+            <div class="row"><div class="lbl">上一步時，歌曲倒回上一句<small>倒回剛剛取消那句的前一句開頭，再提早 1 秒，方便重按</small></div><span class="sw on"></span></div>
+            <div class="row"><div class="lbl">從第一句前 3 秒開始<small>進入 Tap Sync 時把歌曲倒回開頭</small></div><span class="sw"></span></div>
+          </div>
+          <p class="hint">最後一句按完會自動存成 Local Lyrics。快捷鍵在這個視窗關掉後也能用。</p>
+        </section>
+
+        <section class="pane" id="keys">
+          <h2>快捷鍵</h2>
+          <div class="group">
+            <div class="row"><div class="lbl">顯示／隱藏</div><span class="field hk">Ctrl+Alt+H</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">Locked／Unlocked</div><span class="field hk">Ctrl+Alt+L</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">歌詞提早 0.5 秒</div><span class="field hk">Ctrl+Alt+Z</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">歌詞延後 0.5 秒</div><span class="field hk">Ctrl+Alt+X</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">下一個候選</div><span class="field hk">Ctrl+Alt+N</span><button class="btn">✕</button></div>
+          </div>
+          <div class="gtitle">Tap Sync</div>
+          <div class="group">
+            <div class="row"><div class="lbl">進入／離開</div><span class="field hk">Ctrl+Alt+T</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">這句開始<small class="warn">Ctrl+Alt+Space 已被別的程式占用</small></div><span class="field hk rec">按下新的組合鍵…</span><button class="btn">✕</button></div>
+            <div class="row"><div class="lbl">上一步</div><span class="field hk">Ctrl+Alt+U</span><button class="btn">✕</button></div>
+          </div>
+          <div class="toolbar" style="margin-top:4px"><span class="sp"></span><button class="btn">全部還原預設</button></div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <ul class="notes">
+    <li>齒輪按下去開這個視窗；系統匣右鍵仍是原本的快速選單，多一個「設定…」。</li>
+    <li>改了就生效，跟現在改 config.toml 一樣，不需要「確定」按鈕。只有「編輯歌詞」和「時間調整」要按儲存／套用。</li>
+  </ul>
+</main>
+<script>
+  const win = document.getElementById('win');
+  document.querySelectorAll('.picker button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.picker button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    win.className = 'win ' + b.dataset.style;
+  });
+  document.querySelectorAll('nav [role=tab]').forEach(t => t.onclick = () => {
+    document.querySelectorAll('nav [role=tab]').forEach(x => x.setAttribute('aria-selected', x === t));
+    document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === t.dataset.pane));
+  });
+</script>
+</body>
+</html>

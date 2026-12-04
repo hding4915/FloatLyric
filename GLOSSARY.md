@@ -11,7 +11,11 @@ The fixed line under the lyric line in the Lyric Bar: the Now Playing title, art
 States of the Lyric Bar. **Locked**: clicks pass through to whatever is underneath, and the bar can't be dragged. **Unlocked**: the bar can be dragged, and its width can be changed.
 
 ## Menu
-The one FloatLyric menu. It opens from the tray icon, or from the gear that appears when the cursor hovers over the Lyric Bar. Both entry points show the same items.
+The quick FloatLyric menu that opens from the tray icon. Its last item opens the Settings Window.
+
+## Settings Window
+The FloatLyric window with tabs: General, Edit Lyrics, Timing, Tap Sync and Hotkeys. It opens from the gear that appears when the cursor hovers over the Lyric Bar, or from the Menu. It has a dark and a light theme; the user picks one, or follows the Windows setting.
+_Avoid_: preferences, options dialog
 
 ## Lyrics Folder
 The folder holding Local Lyrics. The user can change it. When it changes, the user may move existing Local Lyrics over in one step. Files already present in the new folder are never overwritten.
