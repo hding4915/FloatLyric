@@ -399,21 +399,21 @@ impl LyricBar {
         const EDIT_LYRICS: usize = 10;
         const SEARCH_LYRICS: usize = 11;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        let enable = |on: bool| if on { MF_ENABLED } else { MF_GRAYED };
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let _ = AppendMenuW(menu, MF_STRING, SHOW_HIDE, w!("Show / hide"));
             let _ = AppendMenuW(menu, MF_STRING | check(self.locked), LOCKED, w!("Locked"));
             let _ = AppendMenuW(menu, MF_STRING, NEXT_CANDIDATE, w!("Next candidate (wrong lyrics)"));
             let _ = AppendMenuW(menu, MF_STRING, TAP_SYNC, w!("Tap Sync (enter / leave)"));
-            let _ = AppendMenuW(menu, MF_STRING | if has_track { MF_ENABLED } else { MF_GRAYED }, EDIT_LYRICS, w!("Edit lyrics file"));
-            let _ = AppendMenuW(menu, MF_STRING | if has_track { MF_ENABLED } else { MF_GRAYED }, SEARCH_LYRICS, w!("Search lyrics on the web"));
+            let _ = AppendMenuW(menu, MF_STRING | enable(has_track), EDIT_LYRICS, w!("Edit lyrics file"));
+            let _ = AppendMenuW(menu, MF_STRING | enable(has_track), SEARCH_LYRICS, w!("Search lyrics on the web"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, OPEN_CONFIG, w!("Open config file"));
             let _ = AppendMenuW(menu, MF_STRING, LYRICS_FOLDER, w!("Change lyrics folder…"));
             let _ = AppendMenuW(menu, MF_STRING | check(crate::startup::enabled()), START_WITH_WINDOWS, w!("Start with Windows"));
             if let Some(enabled) = generate_lyrics {
-                let grey = if enabled { MF_ENABLED } else { MF_GRAYED };
-                let _ = AppendMenuW(menu, MF_STRING | grey, GENERATE_LYRICS, w!("Generate lyrics for this track"));
+                let _ = AppendMenuW(menu, MF_STRING | enable(enabled), GENERATE_LYRICS, w!("Generate lyrics for this track"));
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"));
