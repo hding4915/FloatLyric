@@ -152,7 +152,7 @@ where
                 Input::Resize { width, done } => {
                     config.config.width = floatlyric::config::clamp_width(width);
                     lyric_bar.set_width(config.config.width);
-                    shown = None;
+                    shown = None; // shortcut: redrawn on the 100 ms tick, so the drag runs at ~10 fps; draw from wndproc if it feels laggy.
                     if done {
                         config.save();
                     }

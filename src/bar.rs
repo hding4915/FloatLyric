@@ -680,10 +680,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         // Only reached while Unlocked (Locked is WS_EX_TRANSPARENT): the box's sides drag the width
         // (HTLEFT/HTRIGHT also give the ↔ cursor), the rest of the bar moves it.
         WM_NCHITTEST => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, (lparam.0 >> 16) as i16 as i32);
             let b = BOX.get();
             let grip = (GRIP * unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0).round() as i32;
-            LRESULT(if (x - b.left).abs() <= grip { HTLEFT } else if (x - b.right).abs() <= grip { HTRIGHT } else { HTCAPTION } as isize)
+            let side = |edge: i32| (b.top..b.bottom).contains(&y) && (x - edge).abs() <= grip; // not the chip row or shadow
+            LRESULT(if side(b.left) { HTLEFT } else if side(b.right) { HTRIGHT } else { HTCAPTION } as isize)
         }
         // Not DefWindowProc's sizing loop: it would stretch the layered bitmap and resize the height too.
         WM_NCLBUTTONDOWN if matches!(wparam.0 as u32, HTLEFT | HTRIGHT) => {
