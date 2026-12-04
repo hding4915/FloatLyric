@@ -99,7 +99,11 @@ fn extract(
     use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000; // a console extractor would otherwise flash a window
     let out = folder.path(track);
-    let input = std::env::temp_dir().join(out.with_extension("txt").file_name().unwrap_or_default());
+    // unique per run: two extractions of the same track must not share (and delete) one input file
+    static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let run_id = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = out.with_extension("txt").file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let input = std::env::temp_dir().join(format!("floatlyric-{}-{run_id}-{name}", std::process::id()));
     std::fs::write(&input, plain).map_err(|e| format!("{}: {e}", input.display()))?;
     std::fs::create_dir_all(&folder.0).map_err(|e| format!("{}: {e}", folder.0.display()))?;
     let run = std::process::Command::new(exe)
