@@ -104,12 +104,16 @@ pub struct Candidate {
     pub lyrics: Lyrics,
 }
 
+/// Maximum allowed difference between a candidate's duration and the playing track's duration.
+pub const DURATION_TOLERANCE_MS: i64 = 2_000;
+
 /// Port: one online lyrics source (LRCLIB, NetEase). Blocking; the shell runs it off the main loop.
 pub trait LyricSource {
     /// Shown in the Edit Lyrics tab: "LRCLIB", "NetEase".
     fn name(&self) -> &'static str;
-    /// `artist: None` searches by title only. Results without any lyrics are left out.
-    fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate>;
+    /// `artist: None` searches by title only. `duration_ms` lets multi-step sources skip songs
+    /// outside `DURATION_TOLERANCE_MS` before fetching lyrics. Results without any lyrics are left out.
+    fn search(&self, title: &str, artist: Option<&str>, duration_ms: i64) -> Vec<Candidate>;
 }
 
 /// Port: Local Lyrics in the Lyrics Folder.
@@ -176,9 +180,9 @@ fn source_matches<'a, S: LyricSource + ?Sized>(track: &'a Track, source: &'a S) 
     searches.push((cleaned, None));
     searches.into_iter().flat_map(move |(title, artist)| {
         source
-            .search(title, artist)
+            .search(title, artist, track.duration_ms)
             .into_iter()
-            .filter(move |c| (c.duration_ms - track.duration_ms).abs() <= 2_000 && (artist.is_some() || c.track_name == title))
+            .filter(move |c| (c.duration_ms - track.duration_ms).abs() <= DURATION_TOLERANCE_MS && (artist.is_some() || c.track_name == title))
             .map(|c| c.lyrics)
     })
 }
@@ -976,7 +980,7 @@ mod lookup_tests {
         fn name(&self) -> &'static str {
             "Fake"
         }
-        fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate> {
+        fn search(&self, title: &str, artist: Option<&str>, _duration_ms: i64) -> Vec<Candidate> {
             self.searches.borrow_mut().push((title.into(), artist.map(Into::into)));
             self.answers.iter().filter(|((t, a), _)| *t == title && *a == artist).flat_map(|(_, c)| c.clone()).collect()
         }

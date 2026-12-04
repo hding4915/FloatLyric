@@ -19,7 +19,7 @@ impl LyricSource for Lrclib {
         "LRCLIB"
     }
 
-    fn search(&self, title: &str, artist: Option<&str>) -> Vec<Candidate> {
+    fn search(&self, title: &str, artist: Option<&str>, _duration_ms: i64) -> Vec<Candidate> {
         let mut req = ureq::get("https://lrclib.net/api/search").query("track_name", title);
         if let Some(artist) = artist {
             req = req.query("artist_name", artist);

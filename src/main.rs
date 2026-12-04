@@ -408,8 +408,9 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 match effect {
                     Effect::FetchLyrics(track) => {
                         let (tx, source_tx, store) = (tx.clone(), source_tx.clone(), store.clone());
+                        let active = active_sources(sources, &config.config);
                         std::thread::spawn(move || {
-                            let found = core::lookup(&track, &*store, sources);
+                            let found = core::lookup(&track, &*store, &active);
                             if let Some((_, from)) = &found {
                                 let _ = source_tx.send((track.clone(), from));
                             }
@@ -418,8 +419,9 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     }
                     Effect::FetchCandidates(track) => {
                         let tx = tx.clone();
+                        let active = active_sources(sources, &config.config);
                         std::thread::spawn(move || {
-                            let found = core::candidates(&track, sources);
+                            let found = core::candidates(&track, &active);
                             let _ = tx.send(Event::CandidatesResolved(track, found));
                         });
                     }
@@ -479,6 +481,11 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
         let period = Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 });
         bar::wait(period.saturating_sub(last_tick.map_or(Duration::ZERO, |t| t.elapsed())));
     }
+}
+
+/// Online LyricSources enabled by `config`, in lookup order.
+fn active_sources(sources: &[&'static (dyn LyricSource + Sync)], config: &Config) -> Vec<&'static (dyn LyricSource + Sync)> {
+    sources.iter().copied().filter(|s| config.netease_lyrics || s.name() != NetEase.name()).collect()
 }
 
 /// The config.toml settings the core keeps.
@@ -629,5 +636,15 @@ mod tests {
 
         let (fail, _) = stub("models-fail", "@echo off\r\nexit /b 1\r\n");
         assert_eq!(list_extractor_models(&fail), None);
+    }
+
+    #[test]
+    fn active_sources_respects_netease_toggle() {
+        let all: &[&'static (dyn LyricSource + Sync)] = &[&Lrclib, &NetEase];
+        let enabled = Config::default();
+        assert_eq!(active_sources(all, &enabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB", "NetEase"]);
+
+        let disabled = Config { netease_lyrics: false, ..Config::default() };
+        assert_eq!(active_sources(all, &disabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB"]);
     }
 }
