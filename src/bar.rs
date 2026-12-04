@@ -719,37 +719,34 @@ pub fn open_file(path: &std::path::Path) {
 
 /// The Windows folder picker, starting in `start`. `None` when cancelled.
 pub fn pick_folder(start: &Path) -> Option<PathBuf> {
-    unsafe {
-        // Fails harmlessly when this thread is already initialized.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        let _ = dialog.SetTitle(w!("FloatLyric: choose the lyrics folder"));
-        let wide: Vec<u16> = start.as_os_str().encode_wide().chain([0]).collect();
-        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) {
-            let _ = dialog.SetFolder(&item);
-        }
-        dialog.Show(None).ok()?; // Err when cancelled
-        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let chosen = PathBuf::from(path.to_string().ok()?);
-        CoTaskMemFree(Some(path.0 as *const _));
-        Some(chosen)
-    }
+    pick_path(None, Some(start), true, Some(w!("FloatLyric: choose the lyrics folder")))
 }
 
 /// The Windows file picker for a program, starting at `start`. `None` when cancelled.
 pub fn pick_file(owner: HWND, start: Option<&Path>) -> Option<PathBuf> {
+    pick_path(Some(owner), start.and_then(Path::parent), false, None)
+}
+
+fn pick_path(owner: Option<HWND>, folder: Option<&Path>, folders_only: bool, title: Option<PCWSTR>) -> Option<PathBuf> {
     unsafe {
+        // Fails harmlessly when this thread is already initialized.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM).ok()?;
-        if let Some(folder) = start.and_then(Path::parent) {
+        let mut opts = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+        if folders_only {
+            opts |= FOS_PICKFOLDERS;
+        }
+        dialog.SetOptions(opts).ok()?;
+        if let Some(title) = title {
+            let _ = dialog.SetTitle(title);
+        }
+        if let Some(folder) = folder {
             let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) {
                 let _ = dialog.SetFolder(&item);
             }
         }
-        dialog.Show(Some(owner)).ok()?;
+        dialog.Show(owner).ok()?; // Err when cancelled
         let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let chosen = PathBuf::from(path.to_string().ok()?);
         CoTaskMemFree(Some(path.0 as *const _));

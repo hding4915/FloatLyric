@@ -56,7 +56,6 @@ const X1: f32 = W - 22.0;
 const LIST_ROW: f32 = 26.0;
 const LIST_H: f32 = 270.0;
 const EDITOR_H: f32 = 300.0;
-const FONT_SIZE_MAX: f32 = 72.0; // the slider's end; config.toml takes up to 120
 
 /// What the Settings Window shows, from the main loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -361,6 +360,7 @@ struct Ui {
     recording: Option<usize>,
     edits: [HWND; 3],
     edit_rects: [Option<RECT>; 3],
+    editor_font: HFONT,
     edit_font: HFONT,
     mono_font: HFONT,
     field_brush: HBRUSH,
@@ -505,6 +505,7 @@ impl Ui {
                 recording: None,
                 edits: [editor, seconds, colour],
                 edit_rects: [None; 3],
+                editor_font: HFONT::default(),
                 edit_font: HFONT::default(),
                 mono_font: HFONT::default(),
                 field_brush: HBRUSH::default(),
@@ -547,7 +548,7 @@ impl Ui {
                     let _ = SetWindowPos(self.hwnd, None, (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             }
-            for f in [self.edit_font, self.mono_font] {
+            for f in [self.editor_font, self.edit_font, self.mono_font] {
                 if !f.is_invalid() {
                     let _ = DeleteObject(f.into());
                 }
@@ -555,9 +556,12 @@ impl Ui {
             let font = |px: f32, face: PCWSTR| {
                 CreateFontW(-(px * s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
             };
+            // Segoe UI matches DirectWrite's UI font, links to Microsoft JhengHei/YaHei UI for CJK,
+            // and has tabular digits so `[00:33.30]` timestamps still align in the lyrics editor.
+            self.editor_font = font(14.0, w!("Segoe UI"));
             self.edit_font = font(13.0, w!("Segoe UI"));
-            self.mono_font = font(13.0, w!("Consolas")); // GDI font linking covers CJK in the editor
-            for (e, f) in self.edits.iter().zip([self.mono_font, self.edit_font, self.mono_font]) {
+            self.mono_font = font(13.0, w!("Consolas"));
+            for (e, f) in self.edits.iter().zip([self.editor_font, self.edit_font, self.mono_font]) {
                 SendMessageW(*e, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
             }
             self.edit_rects = [None; 3];
@@ -965,7 +969,7 @@ impl Ui {
         let frac = frac.clamp(0.0, 1.0);
         match s {
             Sl::FontSize => {
-                let size = (config::MIN_FONT_SIZE + frac * (FONT_SIZE_MAX - config::MIN_FONT_SIZE)).round();
+                let size = (config::MIN_FONT_SIZE + frac * (config::MAX_FONT_SIZE - config::MIN_FONT_SIZE)).round();
                 if size != self.view.config.font_size {
                     self.set(|c| c.font_size = size);
                 }
@@ -981,7 +985,7 @@ impl Ui {
 
     fn slider_frac(&self, s: Sl) -> f32 {
         match s {
-            Sl::FontSize => (self.view.config.font_size - config::MIN_FONT_SIZE) / (FONT_SIZE_MAX - config::MIN_FONT_SIZE),
+            Sl::FontSize => (self.view.config.font_size - config::MIN_FONT_SIZE) / (config::MAX_FONT_SIZE - config::MIN_FONT_SIZE),
             Sl::Opacity => self.view.config.background_opacity,
         }
     }
@@ -1176,7 +1180,7 @@ impl Ui {
                     }
                     Some(Id::Slider(s)) if !vertical => {
                         let step = match s {
-                            Sl::FontSize => 1.0 / (FONT_SIZE_MAX - config::MIN_FONT_SIZE),
+                            Sl::FontSize => 1.0 / (config::MAX_FONT_SIZE - config::MIN_FONT_SIZE),
                             Sl::Opacity => 0.05,
                         };
                         self.slide(s, self.slider_frac(s) + if back { -step } else { step });
@@ -1258,7 +1262,7 @@ impl Ui {
 impl Drop for Ui {
     fn drop(&mut self) {
         unsafe {
-            for o in [self.edit_font.into(), self.mono_font.into(), self.field_brush.into()] {
+            for o in [self.editor_font.into(), self.edit_font.into(), self.mono_font.into(), self.field_brush.into()] {
                 let _ = DeleteObject(o);
             }
         }
