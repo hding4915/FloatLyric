@@ -282,7 +282,10 @@ to
                 }
             }
         }
-        let now = core.display(now_ms());
+        let mut now = core.display(now_ms());
+        if config.config.traditional_chinese {
+            now = now.map(|t| traditional(t, core.lyrics()));
+        }
         if shown.as_ref() != Some(&now) || lyric_bar.scrolling() {
             match lyric_bar.show(now.as_ref()) {
                 Ok(()) => shown = Some(now),
@@ -294,6 +297,23 @@ to
         // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
         std::thread::sleep(Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
     }
+}
+
+/// The bar's text in Traditional Chinese, converted for display only (#33). Japanese (any kana in
+/// the lyrics or Track Info) is left alone, since its kanji are not Simplified Chinese.
+fn traditional(text: core::BarText, lyrics: Option<&floatlyric::lrc::Lyrics>) -> core::BarText {
+    use floatlyric::chinese::{has_kana, to_traditional};
+    use floatlyric::lrc::Lyrics;
+    let japanese = has_kana(&text.info)
+        || match lyrics {
+            Some(Lyrics::Synced { lines, .. }) => lines.iter().any(|l| has_kana(&l.text)),
+            Some(Lyrics::Plain(t)) => has_kana(t),
+            None => false,
+        };
+    if japanese {
+        return text;
+    }
+    core::BarText { lyric: text.lyric.map(|l| to_traditional(&l)), info: to_traditional(&text.info) }
 }
 
 /// A web search for the track's lyrics, for when no source has them: the user copies them from
@@ -320,6 +340,17 @@ mod tests {
         );
     }
     use floatlyric::lrc::{Line, Lyrics};
+
+    #[test]
+    fn simplified_lyrics_show_traditional_but_japanese_is_left_alone() {
+        let bar = |lyric: &str, info: &str| core::BarText { lyric: Some(lyric.into()), info: info.into() };
+        let chinese = Lyrics::Plain("风起时
+谁在山外等".into());
+        assert_eq!(traditional(bar("风起时", "尘外客 · 鸣潮"), Some(&chinese)), bar("風起時", "塵外客 · 鳴潮"));
+        // a kanji-only line of a Japanese song: the kana elsewhere in the lyrics keep it as is
+        let japanese = Lyrics::Synced { lines: vec![Line { time_ms: 0, text: "国境".into() }, Line { time_ms: 1, text: "雪国であった".into() }], offset_ms: 0 };
+        assert_eq!(traditional(bar("国境", "雪国 · 歌手"), Some(&japanese)), bar("国境", "雪国 · 歌手"));
+    }
 
     /// A stub Lyric Extractor (a .cmd script) in a fresh temp folder that also holds the Lyrics Folder.
     fn stub(name: &str, script: &str) -> (PathBuf, LyricsFolder) {

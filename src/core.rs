@@ -325,6 +325,11 @@ impl Core {
         self.now_playing.as_ref().map(|n| &n.track)
     }
 
+    /// The current track's lyrics, as found (Offset included).
+    pub fn lyrics(&self) -> Option<&Lyrics> {
+        self.current.as_ref()
+    }
+
     /// Whether the Menu's "generate lyrics for this track" is enabled: the track has Plain Lyrics and no run is going.
     pub fn can_generate_lyrics(&self) -> bool {
         matches!(self.current, Some(Lyrics::Plain(_))) && self.generating.is_none()

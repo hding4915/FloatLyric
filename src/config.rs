@@ -26,7 +26,39 @@ pub struct Config {
     pub position: Option<Position>,
     /// Where Local Lyrics live. Unset: `%APPDATA%\FloatLyric\lyrics`. Changed from the Menu.
     pub lyrics_folder: Option<std::path::PathBuf>,
+    /// The Settings Window's theme: dark (style A), light (style B), or following Windows.
+    pub theme: Theme,
+    /// The language of the Settings Window, the Menu and FloatLyric's own messages.
+    pub language: Language,
+    /// Show Simplified Chinese lyrics and Track Info in Traditional Chinese (files keep the original).
+    pub traditional_chinese: bool,
+    /// Tap Sync undo rewinds Spotify to a second before the line before the undone one.
+    pub tap_undo_rewinds: bool,
+    /// Entering Tap Sync rewinds Spotify to the start of the track.
+    pub tap_sync_from_start: bool,
     pub hotkeys: Hotkeys,
+}
+
+/// Unknown values fall back to `System` instead of rejecting the whole file.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Dark,
+    Light,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "en")]
+    En,
+    #[default]
+    #[serde(rename = "system", other)]
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -67,6 +99,11 @@ impl Default for Config {
             lyric_extractor: None,
             position: None,
             lyrics_folder: None,
+            theme: Theme::System,
+            language: Language::System,
+            traditional_chinese: true,
+            tap_undo_rewinds: true,
+            tap_sync_from_start: false,
             hotkeys: Hotkeys::default(),
         }
     }
@@ -251,6 +288,24 @@ mod tests {
         assert_eq!(Config::default().max_lines, 3);
         assert_eq!(Config::parse("max_lines = 1").unwrap().max_lines, 1);
         assert_eq!(Config::parse("max_lines = 10").unwrap().max_lines, 10);
+    }
+
+    #[test]
+    fn settings_window_keys_default_and_invalid_values_fall_back() {
+        let c = Config::default();
+        assert_eq!((c.theme, c.language), (Theme::System, Language::System));
+        assert!(c.traditional_chinese && c.tap_undo_rewinds && !c.tap_sync_from_start);
+        let c = Config::parse("theme = \"dark\"
+language = \"zh-TW\"
+traditional_chinese = false").unwrap();
+        assert_eq!((c.theme, c.language, c.traditional_chinese), (Theme::Dark, Language::ZhTw, false));
+        assert_eq!(Config::parse("theme = \"light\"
+language = \"en\"").map(|c| (c.theme, c.language)), Ok((Theme::Light, Language::En)));
+        let c = Config::parse("theme = \"purple\"
+language = \"fr\"").unwrap();
+        assert_eq!((c.theme, c.language), (Theme::System, Language::System), "unknown values follow Windows");
+        let c = Config { theme: Theme::Dark, language: Language::En, tap_sync_from_start: true, ..Config::default() };
+        assert_eq!(Config::parse(&c.to_toml()), Ok(c));
     }
 
     #[test]
