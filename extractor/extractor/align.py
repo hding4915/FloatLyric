@@ -1,16 +1,25 @@
-"""The model steps: demucs vocal separation, then stable-ts forced alignment on CUDA or CPU."""
+"""The model steps: BS-RoFormer (CUDA) / demucs (CPU) vocal separation, then CTC / stable-ts forced alignment."""
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import warnings
 from pathlib import Path
 
+from .ctc import CTC_MODELS, align_ctc, fuse_whisper_ctc
+from .youtube_source import data_dir
+
 WHISPER_MODEL = "large-v3"  # faster-whisper; reuses the Hugging Face cache, no openai-whisper checkpoint
+BS_ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 # Share of words that may come back with zero duration before stable-ts aborts. The spec leaves the value open;
 # shortcut: a guess, tune it once eval.py has numbers.
 FAILURE_THRESHOLD = 0.3
 # A line whose words average below this was likely placed on the wrong audio (塵外客: misplaced lines 0.05,
 # every correct one 0.29 or more). shortcut: tuned on one song plus the eval set; retune with eval.py.
 LOW_CONFIDENCE = 0.15
+# Neighbour of a silent misplaced line (e.g. dragged into an instrumental break) is included in the same realign run.
+NEIGHBOUR_LOW_CONFIDENCE = 0.35
+SILENT_RMS = 0.015
 STRETCHED_WORD_SECONDS = 1.0
 SAMPLE_RATE = 16000  # what stable-ts expects for an audio array
 
@@ -60,6 +69,51 @@ def list_models() -> list[tuple[str, bool]]:
 
 
 def separate_vocals(audio: Path, device: str = "cuda") -> Path:
+    """Separate vocals (BS-RoFormer on CUDA cached as vocals_bs.wav; htdemucs on CPU cached as vocals.wav)."""
+    if device == "cuda":
+        return _separate_bs_roformer(audio)
+    return _separate_htdemucs(audio, device=device)
+
+
+def _separate_bs_roformer(audio: Path) -> Path:
+    """BS-RoFormer vocals (+4 dB SDR over htdemucs), cached as vocals_bs.wav next to the audio."""
+    vocals = audio.with_name("vocals_bs.wav")
+    if vocals.is_file() and vocals.stat().st_size:
+        return vocals
+    from audio_separator.separator import Separator
+
+    model_dir = data_dir() / "models" / "roformer"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="floatlyric-bs-") as tmp:
+        tmp_dir = Path(tmp)
+        wav_in = audio
+        if audio.suffix.lower() != ".wav":
+            wav_in = tmp_dir / "in.wav"
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(audio), "-ar", "44100", "-ac", "2", str(wav_in)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        sep = Separator(
+            model_file_dir=str(model_dir),
+            output_dir=str(tmp_dir),
+            output_format="WAV",
+            output_single_stem="Vocals",
+            use_autocast=True,
+            mdxc_params={"overlap": 2},
+        )
+        sep.load_model(model_filename=BS_ROFORMER_MODEL)
+        # Short custom output name avoids Windows MAX_PATH failures in deep cache directories.
+        files = sep.separate(str(wav_in), custom_output_names={"Vocals": "vocals"})
+        out_path = Path(files[0]) if Path(files[0]).is_absolute() else tmp_dir / files[0]
+        partial = audio.with_name("vocals_bs.tmp.wav")
+        partial.write_bytes(out_path.read_bytes())
+        partial.replace(vocals)
+    return vocals
+
+
+def _separate_htdemucs(audio: Path, device: str = "cpu") -> Path:
     """htdemucs vocals, cached as vocals.wav next to the audio so re-runs skip separation."""
     vocals = audio.with_name("vocals.wav")
     if vocals.is_file() and vocals.stat().st_size:
@@ -95,8 +149,28 @@ def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
 
 
 def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
-                model=None) -> Timed:
-    """(start, end, line) per line, from its first word's start and last word's end; never segment times."""
+                model=None, ctc_bundle=None) -> Timed:
+    """(start, end, line) per line. Uses HuBERT CTC for English, Whisper+CTC consensus for zh/ja, Whisper otherwise."""
+    if language == "en":
+        return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+    try:
+        whisper_timed = _align_whisper(vocals, lines, language, model_name=model_name, device=device, model=model)
+    except AlignmentError:
+        if language in CTC_MODELS:
+            return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+        raise
+    if language in CTC_MODELS:
+        try:
+            ctc_timed = align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+            return fuse_whisper_ctc(whisper_timed, ctc_timed)
+        except Exception:
+            return whisper_timed
+    return whisper_timed
+
+
+def _align_whisper(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
+                   model=None) -> Timed:
+    """(start, end, line) per line via stable-ts forced alignment, from first word start and last word end."""
     if model is None:
         import stable_whisper
 
@@ -149,13 +223,22 @@ def to_timed(words: list[Words], lines: list[str]) -> Timed:
     return [(line_start(ws), ws[-1][1], line) for ws, line in zip(words, lines)]
 
 
-def unsure_runs(confidences: list[float]) -> list[tuple[int, int]]:
-    """[i, j) ranges of consecutive lines placed with less than LOW_CONFIDENCE."""
+def unsure_runs(confidences: list[float], *, silent: list[bool] | None = None) -> list[tuple[int, int]]:
+    """[i, j) ranges of consecutive lines placed with low confidence or on near-silent vocals."""
+    n = len(confidences)
+    flags = [c < LOW_CONFIDENCE for c in confidences]
+    if silent is not None:
+        for i, is_silent in enumerate(silent):
+            if is_silent:
+                flags[i] = True
+                # Include an immediately following low-confidence line dragged along with a silent misplaced line.
+                if i + 1 < n and confidences[i + 1] < NEIGHBOUR_LOW_CONFIDENCE:
+                    flags[i + 1] = True
     runs, start = [], None
-    for i, c in enumerate([*confidences, 1.0]):
-        if c < LOW_CONFIDENCE and start is None:
+    for i, bad in enumerate([*flags, False]):
+        if bad and start is None:
             start = i
-        elif c >= LOW_CONFIDENCE and start is not None:
+        elif not bad and start is not None:
             runs.append((start, i))
             start = None
     return runs
@@ -163,16 +246,29 @@ def unsure_runs(confidences: list[float]) -> list[tuple[int, int]]:
 
 def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed: Timed, confidences: list[float], *,
                     vad: bool = True) -> Timed:
-    """Aligns each run of low-confidence lines again, inside the gap between its confident neighbours.
+    """Aligns each run of low-confidence or silent lines again, inside the gap between its confident neighbours.
 
     Humming or instrument bleed in a long break can pull the next verse into the break (塵外客: 山中影不知晨昏
     at 1:56 instead of 2:26); boxed in by the lines around it, it lands where it is sung."""
-    runs = unsure_runs(confidences)
+    audio = None
+    silent: list[bool] | None = None
+    if vocals.is_file():
+        import numpy as np
+        from stable_whisper.audio import load_audio
+
+        audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
+        silent = []
+        for s, _, _ in timed:
+            seg = audio[max(0, int(s * SAMPLE_RATE)) : min(len(audio), int((s + 0.6) * SAMPLE_RATE))]
+            rms = float(np.sqrt(np.mean(seg * seg))) if len(seg) else 0.0
+            silent.append(rms < SILENT_RMS)
+    runs = unsure_runs(confidences, silent=silent)
     if not runs:
         return timed
-    from stable_whisper.audio import load_audio
+    if audio is None:
+        from stable_whisper.audio import load_audio
 
-    audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
+        audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
     out = list(timed)
     for i, j in runs:
         start = out[i - 1][1] if i else 0.0

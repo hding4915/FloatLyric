@@ -236,7 +236,7 @@ def fetch_official_audio(
             found = ydl.extract_info(query, download=False)
     except Exception as error:
         raise YouTubeSourceError(f"YouTube search failed: {error}") from error
-    picked = pick_official((found or {}).get("entries") or [], artist, duration)
+    picked = pick_official((found or {}).get("entries") or [], artist, duration, title)
     if picked is None:
         raise YouTubeSourceError(f"No official YouTube audio for \"{artist} - {title}\" within {MAX_DURATION_GAP:g} s of {duration:g} s")
 

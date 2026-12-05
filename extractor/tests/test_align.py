@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from extractor.__main__ import main, parse_args
 from extractor.align import AlignmentError, line_start, list_models, patch_failed_lines, resolve_device, unsure_runs
+from extractor.ctc import fuse_whisper_ctc
 
 
 class PatchFailedLinesTests(unittest.TestCase):
@@ -37,6 +38,17 @@ class LineTimingTests(unittest.TestCase):
     def test_unsure_runs_groups_consecutive_low_confidence_lines(self):
         self.assertEqual(unsure_runs([0.5, 0.05, 0.06, 0.8, 0.1]), [(1, 3), (4, 5)])
         self.assertEqual(unsure_runs([0.5, 0.3]), [])
+
+    def test_unsure_runs_includes_silent_lines_and_dragged_low_confidence_neighbour(self):
+        # Line 1 is silent (placed in an instrumental break) and line 2 has low confidence (<0.35).
+        self.assertEqual(unsure_runs([0.9, 0.2, 0.30, 0.8], silent=[False, True, False, False]), [(1, 3)])
+        # High-confidence neighbour (>0.35) is not pulled into the run.
+        self.assertEqual(unsure_runs([0.9, 0.2, 0.80, 0.8], silent=[False, True, False, False]), [(1, 2)])
+
+    def test_fuse_whisper_ctc_averages_close_lines_and_keeps_whisper_on_large_gaps(self):
+        whisp = [(10.0, 12.0, "a"), (20.0, 22.0, "b"), (30.0, 32.0, "c")]
+        ctc = [(10.4, 12.4, "a"), (23.0, 25.0, "b"), (30.6, 32.6, "c")]
+        self.assertEqual(fuse_whisper_ctc(whisp, ctc), [(10.2, 12.2, "a"), (20.0, 22.0, "b"), (30.3, 32.3, "c")])
 
 
 class DeviceAndModelTests(unittest.TestCase):
@@ -91,8 +103,8 @@ class DeviceAndModelTests(unittest.TestCase):
             return fake_model
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=fake_load)}):
-            align_lines(Path("vocals.wav"), ["hello"], "en", model_name="small", device="cpu")
-            align_lines(Path("vocals.wav"), ["hello"], "en", model_name="large-v3", device="cuda")
+            align_lines(Path("vocals.wav"), ["hello"], "fr", model_name="small", device="cpu")
+            align_lines(Path("vocals.wav"), ["hello"], "fr", model_name="large-v3", device="cuda")
 
         self.assertEqual(calls, [("small", "cpu", "float32"), ("large-v3", "cuda", "float16")])
 
@@ -112,7 +124,7 @@ class DeviceAndModelTests(unittest.TestCase):
             return first
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
-            timed = align_lines(Path("vocals.wav"), ["a", "b"], "zh", device="cpu")
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
         self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 3.0, "b")])
 
     def test_failed_vad_pass_falls_back_to_no_vad_when_it_places_more_lines_confidently(self):
@@ -130,7 +142,7 @@ class DeviceAndModelTests(unittest.TestCase):
             return vad_res if kw.get("vad") else plain_res
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
-            timed = align_lines(Path("vocals.wav"), ["a", "b"], "en", device="cpu")
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
         self.assertEqual(timed, [(1.0, 2.0, "a"), (5.0, 7.0, "b")])
         self.assertEqual(seen, [(True, False), (False, False)])
 
@@ -150,8 +162,17 @@ class DeviceAndModelTests(unittest.TestCase):
             return vad_res if kw.get("vad") else plain_res
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
-            timed = align_lines(Path("vocals.wav"), ["a", "b"], "en", device="cpu")
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
         self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 4.0, "b")])
+
+    def test_align_lines_routes_english_directly_to_ctc(self):
+        from pathlib import Path
+        from extractor.align import align_lines
+
+        with patch("extractor.align.align_ctc", return_value=[(1.0, 2.0, "hello")]) as mock_ctc:
+            timed = align_lines(Path("vocals_bs.wav"), ["hello"], "en", device="cpu")
+        self.assertEqual(timed, [(1.0, 2.0, "hello")])
+        mock_ctc.assert_called_once()
 
 
 if __name__ == "__main__":

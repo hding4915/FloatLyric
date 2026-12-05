@@ -1,0 +1,220 @@
+"""CTC forced alignment via torchaudio.functional.forced_align and Apache-2.0 Wav2Vec2/HuBERT models."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+SAMPLE_RATE = 16000
+CHUNK_SECONDS = 30
+OVERLAP_SECONDS = 2
+CONSENSUS_MAX_GAP = 1.2
+
+CTC_MODELS: dict[str, str] = {
+    "en": "facebook/hubert-large-ls960-ft",
+    "zh": "jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn",
+    "ja": "jonatasgrosman/wav2vec2-large-xlsr-53-japanese",
+}
+
+Timed = list[tuple[float, float, str]]
+
+_t2s_converter: Any = None
+_ja_tagger: Any = None
+
+
+def _to_simplified(text: str) -> str:
+    global _t2s_converter
+    if _t2s_converter is None:
+        from opencc import OpenCC
+
+        _t2s_converter = OpenCC("t2s")
+    return _t2s_converter.convert(text)
+
+
+def _get_ja_tagger() -> Any:
+    global _ja_tagger
+    if _ja_tagger is None:
+        import fugashi
+
+        _ja_tagger = fugashi.Tagger()
+    return _ja_tagger
+
+
+def build_zh_pinyin_map(vocab: dict[str, int]) -> dict[str, int]:
+    """Map Mandarin pinyin (with and without tone) to an in-vocab Chinese token ID for zero-OOV fallback."""
+    from pypinyin import Style, lazy_pinyin
+
+    py_map: dict[str, int] = {}
+    for ch, idx in vocab.items():
+        if len(ch) == 1 and "\u4e00" <= ch <= "\u9fff":
+            py_map.setdefault(lazy_pinyin(ch, style=Style.TONE3)[0], idx)
+            py_map.setdefault(lazy_pinyin(ch, style=Style.NORMAL)[0], idx)
+    return py_map
+
+
+def encode_lines(
+    lines: list[str],
+    language: str,
+    vocab: dict[str, int],
+    *,
+    zh_pinyin_map: dict[str, int] | None = None,
+) -> tuple[list[int], list[tuple[int, int] | None]]:
+    """Convert lyric lines to CTC target token IDs and per-line (start_idx, end_idx) spans."""
+    sep_id = vocab.get("|")
+    tokens: list[int] = []
+    line_ranges: list[tuple[int, int] | None] = []
+
+    for raw in lines:
+        toks: list[int] = []
+        if language == "en":
+            from anyascii import anyascii
+
+            cleaned = re.sub(r"[^A-Z' ]+", " ", anyascii(raw).upper()).strip()
+            cleaned = re.sub(r"\s+", " ", cleaned)
+            toks = [vocab[c] for c in cleaned.replace(" ", "|") if c in vocab]
+        elif language == "zh":
+            from pypinyin import Style, lazy_pinyin
+
+            simplified = _to_simplified(raw).upper()
+            for ch in simplified:
+                if ch in vocab and ch != "|":
+                    toks.append(vocab[ch])
+                elif "\u4e00" <= ch <= "\u9fff" and zh_pinyin_map:
+                    tone = lazy_pinyin(ch, style=Style.TONE3)[0]
+                    plain = lazy_pinyin(ch, style=Style.NORMAL)[0]
+                    if tone in zh_pinyin_map:
+                        toks.append(zh_pinyin_map[tone])
+                    elif plain in zh_pinyin_map:
+                        toks.append(zh_pinyin_map[plain])
+        elif language == "ja":
+            import jaconv
+
+            for word in _get_ja_tagger()(raw):
+                surf = word.surface.upper()
+                if any("\u4e00" <= ch <= "\u9fff" and ch not in vocab for ch in surf):
+                    reading = jaconv.kata2hira(word.feature.kana or surf)
+                    toks.extend(vocab[c] for c in reading if c in vocab and c != "|")
+                else:
+                    toks.extend(vocab[c] for c in surf if c in vocab and c != "|")
+
+        if not toks:
+            line_ranges.append(None)
+            continue
+        if tokens and sep_id is not None and language == "en":
+            tokens.append(sep_id)
+        start_i = len(tokens)
+        tokens.extend(toks)
+        line_ranges.append((start_i, len(tokens) - 1))
+
+    return tokens, line_ranges
+
+
+def load_ctc(language: str, device: str = "cuda") -> tuple[Any, Any, dict[str, int] | None] | None:
+    """Load (model, processor, zh_pinyin_map) for a Tier-1 language, or None if unsupported."""
+    model_id = CTC_MODELS.get(language)
+    if model_id is None:
+        return None
+    from transformers import AutoModelForCTC, AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = AutoModelForCTC.from_pretrained(model_id).to(device).eval()
+    zh_py = build_zh_pinyin_map(processor.tokenizer.get_vocab()) if language == "zh" else None
+    return model, processor, zh_py
+
+
+def _chunked_emissions(model: Any, processor: Any, wav: Any, device: str) -> Any:
+    """Compute log-softmax CTC emissions in 30s±2s overlapped chunks to cap VRAM well under 8 GB."""
+    import torch
+
+    n = wav.shape[0]
+    chunk_len = CHUNK_SECONDS * SAMPLE_RATE
+    overlap_len = OVERLAP_SECONDS * SAMPLE_RATE
+    if n <= chunk_len:
+        with torch.inference_mode():
+            inp = processor(wav.numpy(), sampling_rate=SAMPLE_RATE, return_tensors="pt").input_values.to(device)
+            return torch.log_softmax(model(inp).logits, dim=-1).cpu()
+
+    pieces = []
+    pos = 0
+    while pos < n:
+        win_start = max(0, pos - overlap_len)
+        win_end = min(n, pos + chunk_len + overlap_len)
+        seg = wav[win_start:win_end]
+        if seg.shape[0] < 400:
+            break
+        with torch.inference_mode():
+            inp = processor(seg.numpy(), sampling_rate=SAMPLE_RATE, return_tensors="pt").input_values.to(device)
+            em = torch.log_softmax(model(inp).logits, dim=-1).cpu()
+        frames = em.shape[1]
+        seg_samples = seg.shape[0]
+        f0 = int(round((pos - win_start) / seg_samples * frames))
+        f1 = int(round((min(n, pos + chunk_len) - win_start) / seg_samples * frames))
+        pieces.append(em[:, f0:f1, :])
+        pos += chunk_len
+    return torch.cat(pieces, dim=1)
+
+
+def align_ctc(
+    vocals: Path,
+    lines: list[str],
+    language: str,
+    device: str = "cuda",
+    *,
+    bundle: tuple[Any, Any, dict[str, int] | None] | None = None,
+) -> Timed:
+    """Force-align lyric lines to separated vocals using global monotonic CTC Viterbi DP."""
+    import soundfile as sf
+    import torch
+    import torchaudio.functional as F
+
+    loaded = bundle if bundle is not None else load_ctc(language, device=device)
+    if loaded is None:
+        raise ValueError(f"No CTC model configured for language {language!r}")
+    model, processor, zh_py = loaded
+
+    audio, sr = sf.read(str(vocals), dtype="float32")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    wav = torch.from_numpy(audio)
+    if sr != SAMPLE_RATE:
+        wav = F.resample(wav, sr, SAMPLE_RATE)
+
+    emissions = _chunked_emissions(model, processor, wav, device)
+    vocab = processor.tokenizer.get_vocab()
+    blank_id = processor.tokenizer.pad_token_id
+    tokens, line_ranges = encode_lines(lines, language, vocab, zh_pinyin_map=zh_py)
+    if not tokens:
+        return [(0.0, 0.0, line) for line in lines]
+
+    alignments, scores = F.forced_align(emissions, torch.tensor([tokens], dtype=torch.int32), blank=blank_id)
+    spans = F.merge_tokens(alignments[0], scores[0])
+    ratio = wav.shape[0] / emissions.shape[1] / SAMPLE_RATE
+
+    timed: Timed = []
+    for line, span_range in zip(lines, line_ranges):
+        if span_range is None or span_range[0] >= len(spans):
+            prev = timed[-1][1] if timed else 0.0
+            timed.append((prev, prev, line))
+            continue
+        start_t = spans[span_range[0]].start * ratio
+        end_t = spans[min(span_range[1], len(spans) - 1)].end * ratio
+        timed.append((start_t, max(start_t, end_t), line))
+    return timed
+
+
+def fuse_whisper_ctc(whisper_timed: Timed, ctc_timed: Timed, *, max_gap: float = CONSENSUS_MAX_GAP) -> Timed:
+    """Average Whisper and CTC line starts when they agree within `max_gap` to cancel opposite biases."""
+    out: Timed = []
+    for (ws, we, line), (cs, ce, _) in zip(whisper_timed, ctc_timed):
+        if abs(cs - ws) <= max_gap:
+            start = 0.5 * (cs + ws)
+            end = max(start, 0.5 * (ce + we))
+            out.append((start, end, line))
+        else:
+            out.append((ws, we, line))
+    # Enforce monotonic starts after fusion.
+    for i in range(1, len(out)):
+        if out[i][0] < out[i - 1][0]:
+            s = out[i - 1][0]
+            out[i] = (s, max(s, out[i][1]), out[i][2])
+    return out

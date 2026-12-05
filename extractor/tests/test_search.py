@@ -5,8 +5,8 @@ from extractor.search import pick_official
 ARTIST = "YOASOBI"
 
 
-def entry(vid, duration, *, channel="Someone", description=""):
-    return {"id": vid, "duration": duration, "channel": channel, "description": description}
+def entry(vid, duration, *, channel="Someone", description="", title=""):
+    return {"id": vid, "duration": duration, "channel": channel, "description": description, "title": title}
 
 
 class PickOfficialTests(unittest.TestCase):
@@ -40,6 +40,14 @@ class PickOfficialTests(unittest.TestCase):
         # yt-dlp with ignoreerrors yields None for videos it could not extract.
         entries = [None, {"id": "x", "channel": "YOASOBI - Topic"}, entry("ok", 200, channel="YOASOBI - Topic")]
         self.assertEqual(pick_official(entries, ARTIST, 200)["id"], "ok")
+
+    def test_rejects_instrumental_and_prefers_non_variant_matching_title(self):
+        inst = entry("inst", 200.0, channel="YOASOBI - Topic", title="Idol (Instrumental)")
+        alt = entry("alt", 200.0, channel="YOASOBI - Topic", title="Idol (Alternate Version)")
+        orig = entry("orig", 200.5, channel="YOASOBI - Topic", title="Idol")
+        other = entry("other", 200.0, channel="YOASOBI - Topic", title="Different Song")
+        self.assertEqual(pick_official([inst, alt, other, orig], ARTIST, 200, title="Idol")["id"], "orig")
+        self.assertIsNone(pick_official([inst], ARTIST, 200, title="Idol"))
 
 
 if __name__ == "__main__":

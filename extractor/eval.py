@@ -143,22 +143,32 @@ def run_extractor_cli(artist: str, title: str, duration: int, plain: Path, out: 
 
 
 def cached_vocals(song_stem: str, *, data_root: Path | None = None) -> Path:
-    """Locate cached vocals.wav for '<Artist> - <Title>' from searches.json (skips LRCLIB and YouTube)."""
+    """Locate cached vocals_bs.wav (preferred) or vocals.wav for '<Artist> - <Title>' from searches.json."""
     from extractor.youtube_source import _read_searches, data_dir
 
     root = data_dir(data_root)
     prefix = f"{song_stem} ("
     for key, video_id in _read_searches(root / "searches.json").items():
         if key.startswith(prefix):
-            vocals = root / "media" / "youtube" / video_id / "vocals.wav"
-            if vocals.is_file() and vocals.stat().st_size:
-                return vocals
-    raise FileNotFoundError(f"No cached vocals.wav for {song_stem}")
+            vdir = root / "media" / "youtube" / video_id
+            for name in ("vocals_bs.wav", "vocals.wav"):
+                vocals = vdir / name
+                if vocals.is_file() and vocals.stat().st_size:
+                    return vocals
+    raise FileNotFoundError(f"No cached vocals_bs.wav or vocals.wav for {song_stem}")
 
 
-def evaluate_cached(lrc_path: Path, model, *, data_root: Path | None = None) -> SongResult:
-    """Evaluate a ground-truth .lrc directly against cached vocals.wav, reusing one loaded Whisper model."""
+def evaluate_cached(
+    lrc_path: Path,
+    model,
+    *,
+    ctc_bundles: dict | None = None,
+    device: str = "cuda",
+    data_root: Path | None = None,
+) -> SongResult:
+    """Evaluate a ground-truth .lrc directly against cached vocals, reusing loaded models."""
     from extractor.align import align_lines
+    from extractor.ctc import CTC_MODELS, load_ctc
 
     gt = parse_lrc(lrc_path.read_text(encoding="utf-8"))
     if not gt:
@@ -166,8 +176,20 @@ def evaluate_cached(lrc_path: Path, model, *, data_root: Path | None = None) -> 
     gt_times = [t for t, _ in gt]
     gt_lines = [line for _, line in gt]
     lang = detect_language(gt_lines)
+    bundle = None
+    if ctc_bundles is not None and lang in CTC_MODELS:
+        if lang not in ctc_bundles:
+            ctc_bundles[lang] = load_ctc(lang, device=device)
+        bundle = ctc_bundles[lang]
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-        timed = align_lines(cached_vocals(lrc_path.stem, data_root=data_root), gt_lines, lang, model=model)
+        timed = align_lines(
+            cached_vocals(lrc_path.stem, data_root=data_root),
+            gt_lines,
+            lang,
+            device=device,
+            model=model,
+            ctc_bundle=bundle,
+        )
     return SongResult(lrc_path.stem, lang, score_times(gt_times, [s for s, _, _ in timed]))
 
 
@@ -227,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # the report has ≤; a cp950 console cannot print it
     model = None
+    device = "cuda"
+    ctc_bundles: dict = {}
     if args.cached:
         import stable_whisper
         from extractor.align import WHISPER_MODEL, resolve_device
@@ -239,7 +263,11 @@ def main(argv: list[str] | None = None) -> int:
     for path in args.files:
         print(f"Evaluating {path.name}...", file=sys.stderr, flush=True)
         try:
-            results.append(evaluate_cached(path, model) if args.cached else evaluate_file(path))
+            results.append(
+                evaluate_cached(path, model, ctc_bundles=ctc_bundles, device=device)
+                if args.cached
+                else evaluate_file(path)
+            )
         except Exception as error:
             failures.append(f"{path.name}: {error}")
             print(f"  FAILED: {error}", file=sys.stderr, flush=True)
