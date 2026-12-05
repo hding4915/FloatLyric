@@ -109,6 +109,8 @@ strings! {
     MaxLinesHint => "歌詞太長時換行，最多幾行", "A long lyric wraps to at most this many lines";
     Files => "檔案", "Files";
     LyricsFolder => "歌詞資料夾", "Lyrics folder";
+    NetEaseLyrics => "從網易雲音樂找歌詞", "Search NetEase Cloud Music";
+    NetEaseLyricsHint => "排在 LRCLIB 之後；非官方 API", "Searched after LRCLIB; unofficial API";
     Change => "變更…", "Change…";
     Extractor => "Lyric Extractor", "Lyric Extractor";
     Choose => "選擇…", "Choose…";
