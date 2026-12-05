@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from extractor.__main__ import main, parse_args
-from extractor.align import AlignmentError, list_models, patch_failed_lines, resolve_device
+from extractor.align import AlignmentError, line_start, list_models, patch_failed_lines, resolve_device, unsure_runs
 
 
 class PatchFailedLinesTests(unittest.TestCase):
@@ -22,6 +22,20 @@ class PatchFailedLinesTests(unittest.TestCase):
         first = [(10.0, 12.0, "a"), (20.0, 20.0, "b"), (20.0, 22.0, "c")]
         retry = [(10.0, 12.0, "a"), (15.0, 15.0, "b"), (20.0, 22.0, "c")]
         self.assertEqual(patch_failed_lines(first, retry), first)
+
+
+class LineTimingTests(unittest.TestCase):
+    def test_first_word_stretched_over_the_silence_starts_at_its_end_minus_a_typical_word(self):
+        words = [(100.4, 101.8, 0.2), (101.8, 102.3, 0.9), (102.3, 102.6, 0.9), (102.6, 103.1, 0.9)]
+        self.assertAlmostEqual(line_start(words), 101.3)
+
+    def test_ordinary_or_single_long_words_keep_their_start(self):
+        self.assertEqual(line_start([(10.0, 10.4, 0.9), (10.4, 10.9, 0.9), (10.9, 11.3, 0.9)]), 10.0)
+        self.assertEqual(line_start([(10.0, 13.0, 0.9)]), 10.0)  # one held word, nothing to compare with
+
+    def test_unsure_runs_groups_consecutive_low_confidence_lines(self):
+        self.assertEqual(unsure_runs([0.5, 0.05, 0.06, 0.8, 0.1]), [(1, 3), (4, 5)])
+        self.assertEqual(unsure_runs([0.5, 0.3]), [])
 
 
 class DeviceAndModelTests(unittest.TestCase):
@@ -66,7 +80,7 @@ class DeviceAndModelTests(unittest.TestCase):
         from types import SimpleNamespace
         from extractor.align import align_lines
 
-        word = SimpleNamespace(start=1.0, end=2.0)
+        word = SimpleNamespace(start=1.0, end=2.0, probability=0.9)
         fake_result = SimpleNamespace(segments=[SimpleNamespace(words=[word])])
         fake_model = SimpleNamespace(align=lambda *a, **kw: fake_result)
         calls = []
@@ -87,7 +101,7 @@ class DeviceAndModelTests(unittest.TestCase):
         from types import SimpleNamespace
         from extractor.align import align_lines
 
-        w = lambda s, e: SimpleNamespace(start=s, end=e)
+        w = lambda s, e: SimpleNamespace(start=s, end=e, probability=0.9)
         first = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0)]), SimpleNamespace(words=[w(3.0, 3.0)])])
 
         def fake_align(*a, **kw):

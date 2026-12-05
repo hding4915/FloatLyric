@@ -8,6 +8,11 @@ WHISPER_MODEL = "large-v3"  # faster-whisper; reuses the Hugging Face cache, no 
 # Share of words that may come back with zero duration before stable-ts aborts. The spec leaves the value open;
 # shortcut: a guess, tune it once eval.py has numbers.
 FAILURE_THRESHOLD = 0.3
+# A line whose words average below this was likely placed on the wrong audio (塵外客: misplaced lines 0.05,
+# every correct one 0.29 or more). shortcut: tuned on one song plus the eval set; retune with eval.py.
+LOW_CONFIDENCE = 0.15
+STRETCHED_WORD_SECONDS = 1.0
+SAMPLE_RATE = 16000  # what stable-ts expects for an audio array
 
 
 class AlignmentError(RuntimeError):
@@ -96,24 +101,86 @@ def align_lines(vocals: Path, lines: list[str], language: str, model_name: str =
     # int8 quantization degrades cross-attention weights used by forced alignment, causing high word-failure rates.
     compute_type = "float16" if device == "cuda" else "float32"
     model = stable_whisper.load_faster_whisper(model_name, device=device, compute_type=compute_type)
-    timed = _align(model, vocals, lines, language)
+    words = _align(model, vocals, lines, language)
+    timed = to_timed(words, lines)
     if any(map(_failed, timed)):
         # A long held word (e.g. a sung "Endlessly") can exceed stable-ts's word-duration caps and come back
         # with zero duration; without the caps it lands, but other lines got worse, so only failed lines take it.
         try:
-            retry = _align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None)
+            retry = to_timed(_align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None), lines)
+            timed = patch_failed_lines(timed, retry)
         except AlignmentError:
-            return timed  # the uncapped retry can abort where the first pass didn't; keep the first pass
-        timed = patch_failed_lines(timed, retry)
-    return timed
+            pass  # the uncapped retry can abort where the first pass didn't; keep the first pass
+    return _realign_unsure(model, vocals, lines, language, timed, [confidence(ws) for ws in words])
 
 
-def _align(model, vocals: Path, lines: list[str], language: str, **options) -> Timed:
+Words = list[tuple[float, float, float]]  # (start, end, probability) per word of one line
+
+
+def confidence(words: Words) -> float:
+    return sum(p for *_, p in words) / len(words)
+
+
+def line_start(words: Words) -> float:
+    """The first word's start, unless that word swallowed the silence before the line (斬 stretched over
+    100.4–101.8 s for a line sung at 101.9 s): then its end minus the line's typical word length."""
+    first_start, first_end, _ = words[0]
+    typical = sorted(end - start for start, end, _ in words)[len(words) // 2]
+    if first_end - first_start > max(STRETCHED_WORD_SECONDS, 2 * typical):
+        return first_end - typical
+    return first_start
+
+
+def to_timed(words: list[Words], lines: list[str]) -> Timed:
+    return [(line_start(ws), ws[-1][1], line) for ws, line in zip(words, lines)]
+
+
+def unsure_runs(confidences: list[float]) -> list[tuple[int, int]]:
+    """[i, j) ranges of consecutive lines placed with less than LOW_CONFIDENCE."""
+    runs, start = [], None
+    for i, c in enumerate([*confidences, 1.0]):
+        if c < LOW_CONFIDENCE and start is None:
+            start = i
+        elif c >= LOW_CONFIDENCE and start is not None:
+            runs.append((start, i))
+            start = None
+    return runs
+
+
+def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed: Timed, confidences: list[float]) -> Timed:
+    """Aligns each run of low-confidence lines again, inside the gap between its confident neighbours.
+
+    Humming or instrument bleed in a long break can pull the next verse into the break (塵外客: 山中影不知晨昏
+    at 1:56 instead of 2:26); boxed in by the lines around it, it lands where it is sung."""
+    runs = unsure_runs(confidences)
+    if not runs:
+        return timed
+    from stable_whisper.audio import load_audio
+
+    audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
+    out = list(timed)
+    for i, j in runs:
+        start = out[i - 1][1] if i else 0.0
+        end = out[j][0] if j < len(out) else len(audio) / SAMPLE_RATE
+        if end - start < 1.0:
+            continue
+        try:
+            words = _align(model, audio[int(start * SAMPLE_RATE):int(end * SAMPLE_RATE)], lines[i:j], language)
+        except AlignmentError:
+            continue
+        if sum(map(confidence, words)) > sum(confidences[i:j]):
+            out[i:j] = [(s + start, e + start, line) for s, e, line in to_timed(words, lines[i:j])]
+    return out
+
+
+def _align(model, audio, lines: list[str], language: str, **options) -> list[Words]:
     # stable-ts reports an aborted alignment only as a warning.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = model.align(str(vocals), "\n".join(lines), language=language, original_split=True,
-                             regroup=False, failure_threshold=FAILURE_THRESHOLD, verbose=None, **options)
+        # vad: Silero VAD keeps words out of instrumental stretches (12 → 4 misplaced lines on 塵外客).
+        result = model.align(str(audio) if isinstance(audio, Path) else audio, "\n".join(lines), language=language,
+                             original_split=True, regroup=False, failure_threshold=FAILURE_THRESHOLD, verbose=None,
+                             vad=True, **options)
     aborted = [str(w.message) for w in caught if str(w.message).startswith(("Alignment aborted", "Failed to align text"))]
     if result is None or aborted:
         raise AlignmentError(aborted[0] if aborted else "Failed to align text.")
@@ -121,4 +188,4 @@ def _align(model, vocals: Path, lines: list[str], language: str, **options) -> T
     segments = result.segments
     if len(segments) != len(lines) or any(not s.words for s in segments):
         raise AlignmentError(f"Alignment placed {len(segments)} of {len(lines)} lines")
-    return [(s.words[0].start, s.words[-1].end, line) for s, line in zip(segments, lines)]
+    return [[(w.start, w.end, w.probability) for w in s.words] for s in segments]
