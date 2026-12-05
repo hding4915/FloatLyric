@@ -129,13 +129,19 @@ fn extract_lyrics(resp: LyricResponse) -> Option<Lyrics> {
 fn is_credit_line(text: &str) -> bool {
     let Some((label, _)) = text.split_once(" : ").or_else(|| text.split_once('：')) else {
         return text.split_once(':').is_some_and(|(label, _)| {
-            matches!(
-                label.trim().to_ascii_lowercase().as_str(),
-                "lyricist" | "lyrics" | "composer" | "arranger" | "producer" | "vocals" | "op" | "sp"
-            )
+            let label = label.trim();
+            // "作词:X" without spaces; an all-ASCII label must be a known one so "Time: now" stays a lyric
+            (!label.is_ascii() && is_credit_label(label))
+                || matches!(
+                    label.to_ascii_lowercase().as_str(),
+                    "lyricist" | "lyrics" | "composer" | "arranger" | "producer" | "vocals" | "op" | "sp"
+                )
         });
     };
-    let label = label.trim();
+    is_credit_label(label.trim())
+}
+
+fn is_credit_label(label: &str) -> bool {
     !label.is_empty()
         && label.chars().count() <= 12
         && !label.chars().any(|c| c.is_ascii_digit() || matches!(c, ',' | '，' | '.' | '。' | '!' | '！' | '?' | '？'))
@@ -204,6 +210,11 @@ mod tests {
 
     #[test]
     fn opening_lyric_with_colon_is_kept() {
+        assert_eq!(
+            to_lyrics("[00:00.000] 作词:栗稚子\n[00:00.500] 编曲:X\n[00:01.000] 第一句"),
+            Some(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "第一句".into() }], offset_ms: 0 }),
+            "credits with an ASCII colon and no spaces"
+        );
         let text = "[00:01.000] 12:00 的鐘聲\n[00:05.000] Time: now";
         assert_eq!(
             to_lyrics(text),

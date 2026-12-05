@@ -131,6 +131,7 @@ enum Tg {
     HideWhenPaused,
     StartWithWindows,
     Traditional,
+    NetEase,
     TapUndoRewinds,
     TapFromStart,
 }
@@ -1028,6 +1029,7 @@ impl Ui {
                 Tg::StartWithWindows => push(Input::StartWithWindows),
                 Tg::HideWhenPaused => self.set(|c| c.hide_when_paused = !c.hide_when_paused),
                 Tg::Traditional => self.set(|c| c.traditional_chinese = !c.traditional_chinese),
+                Tg::NetEase => self.set(|c| c.netease_lyrics = !c.netease_lyrics),
                 Tg::TapUndoRewinds => self.set(|c| c.tap_undo_rewinds = !c.tap_undo_rewinds),
                 Tg::TapFromStart => self.set(|c| c.tap_sync_from_start = !c.tap_sync_from_start),
             },
@@ -1517,6 +1519,7 @@ impl L<'_> {
         });
         self.group_title(self.t(S::Files));
         let folder = v.lyrics_folder.display().to_string();
+        let netease = c.netease_lyrics;
         let extractor_set = c.lyric_extractor.is_some();
         let extractor = c.lyric_extractor.as_ref().map_or(self.t(S::NotSet).to_string(), |p| p.display().to_string());
         let model_label = match &v.extractor_models {
@@ -1538,6 +1541,7 @@ impl L<'_> {
         self.group(|l| {
             let change = l.button(l.t(S::Change), B::LyricsFolder, false, true);
             l.row(l.t(S::LyricsFolder), None, vec![(300.0, None, Draw::Text(folder, St::Mono, Align::Right)), change]);
+            l.row(l.t(S::NetEaseLyrics), Some((l.t(S::NetEaseLyricsHint).into(), St::Dim)), l.toggle(Tg::NetEase, netease));
             let open = l.button(l.t(S::Open), B::OpenConfig, false, true);
             l.row(l.t(S::ConfigFile), Some((l.t(S::ConfigHint).into(), St::Dim)), vec![open]);
         });
