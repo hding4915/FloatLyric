@@ -100,7 +100,10 @@ def align_lines(vocals: Path, lines: list[str], language: str, model_name: str =
     if any(map(_failed, timed)):
         # A long held word (e.g. a sung "Endlessly") can exceed stable-ts's word-duration caps and come back
         # with zero duration; without the caps it lands, but other lines got worse, so only failed lines take it.
-        retry = _align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None)
+        try:
+            retry = _align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None)
+        except AlignmentError:
+            return timed  # the uncapped retry can abort where the first pass didn't; keep the first pass
         timed = patch_failed_lines(timed, retry)
     return timed
 

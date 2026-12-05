@@ -81,6 +81,25 @@ class DeviceAndModelTests(unittest.TestCase):
 
         self.assertEqual(calls, [("small", "cpu", "float32"), ("large-v3", "cuda", "float16")])
 
+    def test_aborted_retry_keeps_the_first_pass(self):
+        import warnings
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e: SimpleNamespace(start=s, end=e)
+        first = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0)]), SimpleNamespace(words=[w(3.0, 3.0)])])
+
+        def fake_align(*a, **kw):
+            if "word_dur_factor" in kw:  # the uncapped retry
+                warnings.warn("Alignment aborted. Failed word percentage exceeded 30.0% at 01:27.660.")
+                return None
+            return first
+
+        with patch("stable_whisper.load_faster_whisper", return_value=SimpleNamespace(align=fake_align)):
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "zh", device="cpu")
+        self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 3.0, "b")])
+
 
 if __name__ == "__main__":
     unittest.main()
