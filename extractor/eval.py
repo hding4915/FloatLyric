@@ -192,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate Lyric Extractor against LRCLIB Synced Lyrics.")
     parser.add_argument("files", nargs="+", type=Path, help="Ground-truth .lrc files ('<Artist> - <Title>.lrc')")
     args = parser.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # the report has ≤; a cp950 console cannot print it
     results: list[SongResult] = []
     failures: list[str] = []
     for path in args.files:
