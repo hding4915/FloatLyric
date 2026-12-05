@@ -1,8 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from eval import _pick_duration, aggregate_errors, evaluate_file, format_report, parse_lrc, score_times
+from eval import _pick_duration, aggregate_errors, cached_vocals, evaluate_file, format_report, parse_lrc, score_times
 
 
 class ParseLrcTests(unittest.TestCase):
@@ -82,6 +83,17 @@ class EvaluateFileTests(unittest.TestCase):
             {"duration": 230.8, "syncedLyrics": "[00:01.00]a\n[03:39.00]b\n"},
         ]
         self.assertEqual(_pick_duration(hits, expected_lines=2, min_duration=219.0), 230)
+
+    def test_cached_vocals_resolves_from_searches_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vocals = root / "media" / "youtube" / "vid123" / "vocals.wav"
+            vocals.parent.mkdir(parents=True)
+            vocals.write_bytes(b"RIFF")
+            (root / "searches.json").write_text(json.dumps({"Artist - Song (200 s)": "vid123"}), encoding="utf-8")
+            self.assertEqual(cached_vocals("Artist - Song", data_root=root), vocals)
+            with self.assertRaises(FileNotFoundError):
+                cached_vocals("Artist - Missing", data_root=root)
 
 
 if __name__ == "__main__":

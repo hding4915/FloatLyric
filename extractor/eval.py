@@ -5,6 +5,8 @@ Usage: uv run --project extractor python extractor/eval.py <song.lrc> [...]
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import statistics
@@ -140,6 +142,35 @@ def run_extractor_cli(artist: str, title: str, duration: int, plain: Path, out: 
         raise RuntimeError(proc.stderr.strip() or f"extractor exited with {proc.returncode}")
 
 
+def cached_vocals(song_stem: str, *, data_root: Path | None = None) -> Path:
+    """Locate cached vocals.wav for '<Artist> - <Title>' from searches.json (skips LRCLIB and YouTube)."""
+    from extractor.youtube_source import _read_searches, data_dir
+
+    root = data_dir(data_root)
+    prefix = f"{song_stem} ("
+    for key, video_id in _read_searches(root / "searches.json").items():
+        if key.startswith(prefix):
+            vocals = root / "media" / "youtube" / video_id / "vocals.wav"
+            if vocals.is_file() and vocals.stat().st_size:
+                return vocals
+    raise FileNotFoundError(f"No cached vocals.wav for {song_stem}")
+
+
+def evaluate_cached(lrc_path: Path, model, *, data_root: Path | None = None) -> SongResult:
+    """Evaluate a ground-truth .lrc directly against cached vocals.wav, reusing one loaded Whisper model."""
+    from extractor.align import align_lines
+
+    gt = parse_lrc(lrc_path.read_text(encoding="utf-8"))
+    if not gt:
+        raise ValueError(f"No timed lines in {lrc_path.name}")
+    gt_times = [t for t, _ in gt]
+    gt_lines = [line for _, line in gt]
+    lang = detect_language(gt_lines)
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        timed = align_lines(cached_vocals(lrc_path.stem, data_root=data_root), gt_lines, lang, model=model)
+    return SongResult(lrc_path.stem, lang, score_times(gt_times, [s for s, _, _ in timed]))
+
+
 def evaluate_file(
     lrc_path: Path,
     *,
@@ -190,15 +221,25 @@ def format_report(results: Sequence[SongResult]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate Lyric Extractor against LRCLIB Synced Lyrics.")
+    parser.add_argument("--cached", action="store_true",
+                        help="reuse cached vocals.wav from searches.json and load Whisper once in-process (no LRCLIB)")
     parser.add_argument("files", nargs="+", type=Path, help="Ground-truth .lrc files ('<Artist> - <Title>.lrc')")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # the report has ≤; a cp950 console cannot print it
+    model = None
+    if args.cached:
+        import stable_whisper
+        from extractor.align import WHISPER_MODEL, resolve_device
+
+        device = resolve_device("auto")
+        model = stable_whisper.load_faster_whisper(WHISPER_MODEL, device=device,
+                                                   compute_type="float16" if device == "cuda" else "float32")
     results: list[SongResult] = []
     failures: list[str] = []
     for path in args.files:
         print(f"Evaluating {path.name}...", file=sys.stderr, flush=True)
         try:
-            results.append(evaluate_file(path))
+            results.append(evaluate_cached(path, model) if args.cached else evaluate_file(path))
         except Exception as error:
             failures.append(f"{path.name}: {error}")
             print(f"  FAILED: {error}", file=sys.stderr, flush=True)
