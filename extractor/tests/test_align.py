@@ -1,4 +1,5 @@
 import io
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -89,7 +90,7 @@ class DeviceAndModelTests(unittest.TestCase):
             calls.append((model_name, device, compute_type))
             return fake_model
 
-        with patch("stable_whisper.load_faster_whisper", side_effect=fake_load):
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=fake_load)}):
             align_lines(Path("vocals.wav"), ["hello"], "en", model_name="small", device="cpu")
             align_lines(Path("vocals.wav"), ["hello"], "en", model_name="large-v3", device="cuda")
 
@@ -110,9 +111,47 @@ class DeviceAndModelTests(unittest.TestCase):
                 return None
             return first
 
-        with patch("stable_whisper.load_faster_whisper", return_value=SimpleNamespace(align=fake_align)):
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
             timed = align_lines(Path("vocals.wav"), ["a", "b"], "zh", device="cpu")
         self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 3.0, "b")])
+
+    def test_failed_vad_pass_falls_back_to_no_vad_when_it_places_more_lines_confidently(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e, p=0.8: SimpleNamespace(start=s, end=e, probability=p)
+        vad_res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0, 0.7)]), SimpleNamespace(words=[w(3.0, 3.0, 0.2)])])
+        plain_res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0, 0.8)]), SimpleNamespace(words=[w(5.0, 7.0, 0.8)])])
+        seen = []
+
+        def fake_align(*a, **kw):
+            seen.append((kw.get("vad"), "word_dur_factor" in kw))
+            return vad_res if kw.get("vad") else plain_res
+
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "en", device="cpu")
+        self.assertEqual(timed, [(1.0, 2.0, "a"), (5.0, 7.0, "b")])
+        self.assertEqual(seen, [(True, False), (False, False)])
+
+    def test_failed_vad_pass_keeps_vad_and_runs_uncapped_retry_when_no_vad_loses_confidence(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e, p=0.8: SimpleNamespace(start=s, end=e, probability=p)
+        vad_res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0, 0.9)]), SimpleNamespace(words=[w(5.0, 5.0, 0.5)])])
+        plain_res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 2.0, 0.2)]), SimpleNamespace(words=[w(3.0, 4.0, 0.2)])])
+        retry_res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.1, 2.1, 0.9)]), SimpleNamespace(words=[w(3.0, 4.0, 0.8)])])
+
+        def fake_align(*a, **kw):
+            if "word_dur_factor" in kw:
+                return retry_res
+            return vad_res if kw.get("vad") else plain_res
+
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
+            timed = align_lines(Path("vocals.wav"), ["a", "b"], "en", device="cpu")
+        self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 4.0, "b")])
 
 
 if __name__ == "__main__":

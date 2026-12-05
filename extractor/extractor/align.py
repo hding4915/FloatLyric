@@ -94,24 +94,38 @@ def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
     return out
 
 
-def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda") -> Timed:
+def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
+                model=None) -> Timed:
     """(start, end, line) per line, from its first word's start and last word's end; never segment times."""
-    import stable_whisper
+    if model is None:
+        import stable_whisper
 
-    # int8 quantization degrades cross-attention weights used by forced alignment, causing high word-failure rates.
-    compute_type = "float16" if device == "cuda" else "float32"
-    model = stable_whisper.load_faster_whisper(model_name, device=device, compute_type=compute_type)
-    words = _align(model, vocals, lines, language)
+        # int8 quantization degrades cross-attention weights used by forced alignment, causing high word-failure rates.
+        compute_type = "float16" if device == "cuda" else "float32"
+        model = stable_whisper.load_faster_whisper(model_name, device=device, compute_type=compute_type)
+    vad = True
+    words = _align(model, vocals, lines, language, vad=vad)
     timed = to_timed(words, lines)
+    if any(map(_failed, timed)):
+        # Silero VAD can drop soft/ethereal singing as silence, collapsing those lines to zero duration
+        # and squeezing neighbours; retry without VAD and keep it when it places more lines confidently.
+        try:
+            plain_words = _align(model, vocals, lines, language, vad=False)
+            plain_timed = to_timed(plain_words, lines)
+            if (sum(map(_failed, plain_timed)) < sum(map(_failed, timed))
+                    and sum(map(confidence, plain_words)) >= sum(map(confidence, words))):
+                words, timed, vad = plain_words, plain_timed, False
+        except AlignmentError:
+            pass
     if any(map(_failed, timed)):
         # A long held word (e.g. a sung "Endlessly") can exceed stable-ts's word-duration caps and come back
         # with zero duration; without the caps it lands, but other lines got worse, so only failed lines take it.
         try:
-            retry = to_timed(_align(model, vocals, lines, language, word_dur_factor=None, max_word_dur=None), lines)
+            retry = to_timed(_align(model, vocals, lines, language, vad=vad, word_dur_factor=None, max_word_dur=None), lines)
             timed = patch_failed_lines(timed, retry)
         except AlignmentError:
             pass  # the uncapped retry can abort where the first pass didn't; keep the first pass
-    return _realign_unsure(model, vocals, lines, language, timed, [confidence(ws) for ws in words])
+    return _realign_unsure(model, vocals, lines, language, timed, [confidence(ws) for ws in words], vad=vad)
 
 
 Words = list[tuple[float, float, float]]  # (start, end, probability) per word of one line
@@ -147,7 +161,8 @@ def unsure_runs(confidences: list[float]) -> list[tuple[int, int]]:
     return runs
 
 
-def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed: Timed, confidences: list[float]) -> Timed:
+def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed: Timed, confidences: list[float], *,
+                    vad: bool = True) -> Timed:
     """Aligns each run of low-confidence lines again, inside the gap between its confident neighbours.
 
     Humming or instrument bleed in a long break can pull the next verse into the break (塵外客: 山中影不知晨昏
@@ -165,7 +180,7 @@ def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed:
         if end - start < 1.0:
             continue
         try:
-            words = _align(model, audio[int(start * SAMPLE_RATE):int(end * SAMPLE_RATE)], lines[i:j], language)
+            words = _align(model, audio[int(start * SAMPLE_RATE):int(end * SAMPLE_RATE)], lines[i:j], language, vad=vad)
         except AlignmentError:
             continue
         if sum(map(confidence, words)) > sum(confidences[i:j]):
@@ -173,14 +188,14 @@ def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed:
     return out
 
 
-def _align(model, audio, lines: list[str], language: str, **options) -> list[Words]:
+def _align(model, audio, lines: list[str], language: str, *, vad: bool = True, **options) -> list[Words]:
     # stable-ts reports an aborted alignment only as a warning.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         # vad: Silero VAD keeps words out of instrumental stretches (12 → 4 misplaced lines on 塵外客).
         result = model.align(str(audio) if isinstance(audio, Path) else audio, "\n".join(lines), language=language,
                              original_split=True, regroup=False, failure_threshold=FAILURE_THRESHOLD, verbose=None,
-                             vad=True, **options)
+                             vad=vad, **options)
     aborted = [str(w.message) for w in caught if str(w.message).startswith(("Alignment aborted", "Failed to align text"))]
     if result is None or aborted:
         raise AlignmentError(aborted[0] if aborted else "Failed to align text.")
