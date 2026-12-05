@@ -16,10 +16,26 @@ _KANA = re.compile(r"[\u3040-\u30ff\uff66-\uff9d]")
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
+# Genius pastes "You might also like" and up to 3 recommended songs (a title and an artists line each) mid-lyrics.
+_RECOMMENDATIONS = "you might also like"
+_RECOMMENDATION_LINES = 6
+
+
 def clean_lines(text: str) -> list[str]:
-    """The lines to align: no blanks, no section labels, nothing without a letter or digit. Repeats stay."""
-    lines = (line.strip() for line in text.replace("\ufeff", "").splitlines())
-    return [line for line in lines if line and not _LABEL.match(line) and any(c.isalnum() for c in line)]
+    """The lines to align: no blanks, no section labels, nothing without a letter or digit, no Genius
+    recommendations. Repeats stay."""
+    out, skip = [], 0
+    for line in text.replace("\ufeff", "").splitlines():
+        line = line.strip()
+        if line.lower() == _RECOMMENDATIONS:
+            skip = _RECOMMENDATION_LINES
+        elif _LABEL.match(line):
+            skip = 0  # the recommendations end at the next section label, or after 3 songs
+        elif skip and line:
+            skip -= 1
+        elif line and any(c.isalnum() for c in line):
+            out.append(line)
+    return out
 
 
 def detect_language(lines: Iterable[str]) -> str:

@@ -15,6 +15,18 @@ class CleanLinesTests(unittest.TestCase):
         # Nothing for the aligner to place: punctuation or music notes only.
         self.assertEqual(clean_lines("♪ ♪\n...\nHey"), ["Hey"])
 
+    def test_genius_recommendations_are_dropped(self):
+        text = (
+            "[主歌 1]\n垂眸見 故城盡焚\n\nYou might also like\nHsin’s Wish\nWuthering Waves, Lily Kate & 沐可Linda (CHN)\n"
+            "清仙谣 (Clarity of the Transcendent) (Instrumental)\nWuthering Waves, win7mus & 玄觞 (Xuan Shang)\n"
+            "Outside the Mountain\nWuthering Waves, xBay & 宫阁 (GONG) (CHN)\n\n[主歌 3]\n山中影不知晨昏"
+        )
+        self.assertEqual(clean_lines(text), ["垂眸見 故城盡焚", "山中影不知晨昏"])
+
+    def test_lyrics_after_recommendations_survive_without_a_label(self):
+        # at most 3 songs: a seventh line is sung again even with no section label before it
+        self.assertEqual(clean_lines("Line\nYou might also like\nA\nB\nC\nD\nE\nF\nSung again"), ["Line", "Sung again"])
+
 
 class DetectLanguageTests(unittest.TestCase):
     def test_any_kana_is_japanese(self):
