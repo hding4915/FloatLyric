@@ -49,6 +49,27 @@ class FetchOfficialAudioTests(unittest.TestCase):
         self.assertEqual(second.audio_path, first.audio_path)
         self.assertEqual(FakeYdl.downloads, 1)
 
+    def test_second_run_skips_the_search(self):
+        searches = []
+
+        class CountingYdl(FakeYdl):
+            def extract_info(self, url, download=True):
+                if url.startswith("ytsearch"):
+                    searches.append(url)
+                return super().extract_info(url, download)
+
+        with tempfile.TemporaryDirectory() as root:
+            fetch = lambda: fetch_official_audio("YOASOBI", "Idol", 200, data_root=Path(root),
+                                                 ydl_factory=CountingYdl, runtime_installer=lambda d: d / "deno.exe")
+            fetch()
+            second = fetch()
+            self.assertEqual((len(searches), second.video_id, second.reused), (1, "topictopic1", True))
+            # audio gone (cache cleared): search again rather than fail
+            for f in (Path(root) / "media" / "youtube" / "topictopic1").iterdir():
+                f.unlink()
+            fetch()
+        self.assertEqual(len(searches), 2)
+
     def test_no_official_match_is_an_error(self):
         with tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(YouTubeSourceError, "No official"):
             self.fetch(Path(root), duration=300)

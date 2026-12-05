@@ -188,6 +188,22 @@ def _default_ydl_factory(options: dict[str, Any]) -> Any:
     return importlib.import_module("yt_dlp").YoutubeDL(options)
 
 
+def _read_searches(path: Path) -> dict[str, str]:
+    """Track key -> picked video id; a missing or broken file is an empty cache."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+def _write_searches(path: Path, searches: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".part")
+    partial.write_text(json.dumps(searches, ensure_ascii=False, indent=2), encoding="utf-8")
+    partial.replace(path)
+
+
 def fetch_official_audio(
     artist: str,
     title: str,
@@ -199,6 +215,14 @@ def fetch_official_audio(
 ) -> YouTubeSourceResult:
     """Search YouTube, pick the official upload (see search.pick_official), download or reuse its audio."""
     root = data_dir(data_root)
+    # Re-runs for the same track skip the YouTube search (the slow part) when its audio is still cached.
+    searches_file = root / "searches.json"
+    searches = _read_searches(searches_file)
+    track_key = f"{artist} - {title} ({round(duration)} s)"
+    if track_key in searches:
+        cached = _load_cached(root / "media" / "youtube" / searches[track_key])
+        if cached is not None:
+            return cached
     factory = ydl_factory or _default_ydl_factory
     deno_path = runtime_installer(root / "runtime" / "deno" / DENO_VERSION)
 
@@ -218,6 +242,7 @@ def fetch_official_audio(
 
     video_id = str(picked["id"])
     video_dir = root / "media" / "youtube" / video_id
+    _write_searches(searches_file, {**searches, track_key: video_id})
     cached = _load_cached(video_dir)
     if cached is not None:
         return cached
