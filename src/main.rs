@@ -602,6 +602,7 @@ fn apply_settings(core: &mut Core, config: &Config) {
 }
 
 /// What the Settings Window shows.
+#[allow(clippy::too_many_arguments)]
 fn view(
     config: &ConfigFile,
     store: &LyricsFolder,
