@@ -68,6 +68,7 @@ strings! {
     MenuStartWithWindows => "開機時啟動", "Start with Windows";
     MenuGenerate => "為這首歌產生時間軸", "Generate lyrics for this track";
     MenuSettings => "設定…", "Settings…";
+    MenuUpdateAvailable => "有新版本 v{}（立即更新）", "Update available: v{} (Update now)";
     MenuQuit => "結束", "Quit";
     // Lyric Bar and messages
     Chip => "已解鎖・拖曳移動／拉兩側調整寬度", "Unlocked · drag to move, drag the sides to resize";
@@ -86,6 +87,7 @@ strings! {
     TabTiming => "時間調整", "Timing";
     TabTapSync => "Tap Sync", "Tap Sync";
     TabHotkeys => "快捷鍵", "Hotkeys";
+    TabHelp => "說明", "Help";
     ShowBar => "顯示 Lyric Bar", "Show Lyric Bar";
     Locked => "Locked", "Locked";
     LockedHint => "點擊會穿透，不能拖曳", "Clicks pass through; the bar can't be dragged";
@@ -110,7 +112,7 @@ strings! {
     Files => "檔案", "Files";
     LyricsFolder => "歌詞資料夾", "Lyrics folder";
     NetEaseLyrics => "從網易雲音樂找歌詞", "Search NetEase Cloud Music";
-    NetEaseLyricsHint => "排在 LRCLIB 之後；非官方 API", "Searched after LRCLIB; unofficial API";
+    NetEaseLyricsHint => "排在 LRCLIB 之後；非官方來源，可能隨時失效或受條款限制（預設關閉）", "Searched after LRCLIB; unofficial source, may break or be restricted (off by default)";
     Change => "變更…", "Change…";
     Extractor => "Lyric Extractor", "Lyric Extractor";
     Choose => "選擇…", "Choose…";
@@ -169,6 +171,41 @@ strings! {
     HkTaken => "{} 已被別的程式占用", "{} is used by another app";
     HkDuplicate => "{} 已用在「{}」", "{} is already used for \"{}\"";
     HkReset => "全部還原預設", "Reset all to defaults";
+    // Updates
+    Updates => "更新", "Updates";
+    CheckUpdates => "啟動時自動檢查更新", "Check for updates on startup";
+    CheckUpdatesHint => "檢查 GitHub Releases 是否有新版本", "Checks GitHub Releases for a newer version";
+    CurrentVersion => "目前版本 v{}", "Current version v{}";
+    CheckNow => "立即檢查", "Check now";
+    UpdateNow => "立即更新", "Update now";
+    RestartNow => "立即重啟", "Restart now";
+    OpenGitHub => "前往 GitHub", "Open GitHub";
+    UpdateChecking => "正在檢查更新…", "Checking for updates…";
+    UpdateUpToDate => "已是最新版本（v{}）", "Up to date (v{})";
+    UpdateAvailable => "發現新版本 v{}（目前 v{}）", "Update available: v{} (current v{})";
+    UpdateDownloading => "正在下載 v{}…", "Downloading v{}…";
+    UpdateReady => "已更新至 v{}，請重新啟動 FloatLyric", "Updated to v{} — restart FloatLyric to apply";
+    UpdateFailed => "更新檢查失敗：{}", "Update check failed: {}";
+    AskRestart => "已更新至 v{}，要立即重新啟動 FloatLyric 嗎？", "Updated to v{}. Restart FloatLyric now?";
+    AskWingetUpgrade => "偵測到此版本透過 Winget 安裝。\n即將關閉 FloatLyric 並執行 winget upgrade {}，要繼續嗎？", "This installation is managed by Winget.\nFloatLyric will close and run winget upgrade {}. Continue?";
+    UpdateInstallFailed => "自動更新失敗：{}\n\n要改為開啟 GitHub Releases 頁面手動下載嗎？", "Automatic update failed: {}\n\nOpen GitHub Releases to download manually instead?";
+    // Help tab
+    HelpBarTitle => "Lyric Bar 操作", "Using the Lyric Bar";
+    HelpBarBody => "• Unlocked（解鎖）狀態：可直接拖曳移動位置、拖曳左右邊緣調整寬度，並在歌詞列上滾動滑鼠滾輪調整字級。\n• Locked（鎖定）狀態：滑鼠點擊會完全穿透到底層視窗，不干擾其他操作。\n• 將滑鼠移到 Lyric Bar 上會出現齒輪按鈕，點擊即可開啟設定視窗；也可右鍵點擊系統匣圖示操作 Menu。", "• Unlocked: drag to move, drag the left/right edges to resize width, and scroll the mouse wheel to resize the font.\n• Locked: clicks pass straight through to windows underneath.\n• Hover over the Lyric Bar to reveal the gear button and open the Settings Window, or right-click the tray icon for the Menu.";
+    HelpSourcesTitle => "歌詞來源與快取", "Lyrics Sources & Cache";
+    HelpSourcesBody => "搜尋順序：Local Lyrics（本機 .lrc 資料夾）→ LRCLIB → 網易雲音樂（選用，預設關閉）。\n找到的線上歌詞會自動快取到 Lyrics Folder。若抓錯版本，可在「編輯歌詞」或透過快捷鍵切換「下一個候選」。", "Lookup order: Local Lyrics (local .lrc folder) → LRCLIB → NetEase Cloud Music (optional, off by default).\nFetched lyrics are cached in your Lyrics Folder. If a track matches the wrong lyrics, use \"Next candidate\" in Edit Lyrics or via hotkey.";
+    HelpEditingTitle => "編輯歌詞、時間調整與 Tap Sync", "Edit Lyrics, Timing & Tap Sync";
+    HelpEditingBody => "• 編輯歌詞：直接修改 .lrc 文字與時間軸，左側 ♪ 即時標示正在唱的句子；存檔後即成為 Local Lyrics。\n• 時間調整：調整整首 Offset，或用 Shift+點擊選取一段句子批次平移時間；雙擊任一句會讓 Spotify 直接跳到該句。\n• Tap Sync：只有純文字歌詞時，邊播歌邊按快捷鍵打拍，自動產生 Synced Lyrics（支援上一步自動倒帶）。", "• Edit Lyrics: edit .lrc text and timestamps directly (♪ marks the current line); saving writes Local Lyrics.\n• Timing: adjust whole-track Offset or Shift+click a range of lines to shift them together; double-click any line to seek Spotify there.\n• Tap Sync: tap a hotkey on each line while playing to turn Plain Lyrics into Synced Lyrics (with optional rewind on undo).";
+    HelpExtractorTitle => "Lyric Extractor（選配 AI 時間軸產生器）", "Lyric Extractor (Optional AI Alignment)";
+    HelpExtractorBody => "• 用途：當歌曲只有純文字歌詞時，從 YouTube 官方音訊自動分離人聲並對齊出 .lrc 時間軸。\n• 目前表現：採用 BS-RoFormer 人聲分離搭配 HuBERT / Wav2Vec2 強制對齊；在 23 首英／中／日測試曲目中（15 首 Dev 集 94%、8 首 Holdout 集 93.5%），句子誤差 ≤ 0.5 秒。\n• 限制與需求：完全選配，需另外在「一般 → Lyric Extractor」設定 extractor.cmd。模型按語言懶下載，三語全用時新增快取約 4.45 GB（單用英文＋BS-RoFormer 約 1.9 GB）；建議使用 NVIDIA CUDA GPU，且需 YouTube 上找得到對應官方音訊。", "• What it does: aligns Plain Lyrics against official YouTube audio to generate Synced Lyrics (.lrc) automatically.\n• Current accuracy: uses BS-RoFormer vocal separation with HuBERT / Wav2Vec2 forced alignment; across 23 EN/ZH/JA benchmark tracks (15 Dev at 94%, 8 Holdout at 93.5%), lines land within ≤ 0.5 s.\n• Limits & requirements: fully optional — configure extractor.cmd under General → Lyric Extractor. Models lazy-download per language (~4.45 GB total for all 3 languages; ~1.9 GB for English + BS-RoFormer alone). An NVIDIA CUDA GPU and a matching official YouTube audio upload are recommended.";
+    HelpHotkeysTitle => "全域快捷鍵", "Global Hotkeys";
+    HelpHotkeysBody => "所有全域快捷鍵皆可在「快捷鍵」分頁檢視、錄製、清除或還原預設（例如 Ctrl+Alt+L 切換鎖定、Ctrl+Alt+H 顯示／隱藏）。錄製時會自動偵測重複或與其他程式衝突。", "View, record, clear, or reset all global shortcuts in the Hotkeys tab (e.g. Ctrl+Alt+L to lock/unlock, Ctrl+Alt+H to show/hide). Duplicate and system conflicts are detected automatically.";
+    HelpFaqTitle => "常見問題", "FAQ";
+    HelpFaqMpoQ => "Q：Lyric Bar 在白色背景上變淺、變糊？", "Q: Why does the Lyric Bar look washed out over white windows?";
+    HelpFaqMpoA => "這是 Windows 的 MPO（多平面疊加）合成特性所致。請到「一般 → 外觀」將「背景不透明度」調高（建議 0.8–0.9 以上，例如 0.96）即可明顯改善。", "This is caused by Windows MPO (Multiplane Overlay) compositing. Go to General → Appearance and raise Background opacity (0.8–0.9+, e.g. 0.96) to prevent washout.";
+    HelpFaqSpotifyQ => "Q：沒有顯示歌詞或讀不到播放進度？", "Q: Lyrics aren't showing or playback isn't detected?";
+    HelpFaqSpotifyA => "FloatLyric 透過 Windows SMTC 讀取目前曲目，僅支援 Spotify 桌面版（不支援網頁版或其他播放器）。請確認 Spotify 桌面版正在播放且未關閉系統媒體控制。", "FloatLyric reads Now Playing via Windows SMTC and supports Spotify Desktop only (not web players or other apps). Make sure Spotify Desktop is playing with Windows media controls enabled.";
+    HelpAboutTitle => "關於 FloatLyric", "About FloatLyric";
 }
 
 #[cfg(test)]

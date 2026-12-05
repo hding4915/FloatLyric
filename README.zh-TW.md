@@ -6,8 +6,8 @@
 
 - **輕巧省資源**：單一執行檔約 3.5 MB、常駐記憶體約 30 MB、正常播放歌詞時背景 CPU 接近 0%。
 - **免設定 Spotify API**：直接透過 Windows SMTC 讀取目前曲目、播放進度與跳轉時間，不需要申請 API 金鑰或安裝瀏覽器擴充。
-- **多來源歌詞搜尋**：本機 `.lrc` 資料夾 → [LRCLIB](https://lrclib.net/) → 網易雲音樂，自動快取到本機。
-- **內建設定視窗**：支援深色／淺色主題（或跟隨系統），以及繁體中文／英文介面即時切換。
+- **多來源歌詞搜尋**：本機 `.lrc` 資料夾 → [LRCLIB](https://lrclib.net/) → 網易雲音樂（選用，預設關閉），自動快取到本機。
+- **內建設定視窗**：支援深色／淺色主題（或跟隨系統）、繁體中文／英文介面即時切換、內建「說明」分頁與 GitHub Releases 更新檢查。
 
 ## 功能特色
 
@@ -17,7 +17,7 @@
 - **時間調整**：可調整整首 Offset 或只平移勾選的區段（自動限制不越過前後句），雙擊任一句歌詞即可讓 Spotify 直接跳到該句時間。
 - **Tap Sync 手動打拍同步**：為純文字歌詞手動敲出時間軸，支援「上一步自動倒帶」與「進入時從頭播放」。
 - **全域快捷鍵**：可直接在鍵盤上錄製自訂快捷鍵，內建重複與系統衝突偵測。
-- **選配 AI 時間軸產生器（Lyric Extractor）**：透過 Demucs 人聲分離＋`faster-whisper`（`stable-ts`）強制對齊 YouTube 官方音訊，支援自動掃描可下載模型清單與 `Auto` / `CUDA` / `CPU` 裝置選擇。
+- **選配 AI 時間軸產生器（Lyric Extractor）**：透過 **BS-RoFormer** 人聲分離（CUDA；CPU 維持 `htdemucs`）搭配 **HuBERT / Wav2Vec2** CTC 強制對齊（中／日文並與 `faster-whisper` 融合校對）對齊 YouTube 官方音訊；在 23 首英／中／日基準測試曲目中達到 **94%**（15 首 Dev 集）／**93.5%**（8 首 Holdout 集）句子誤差 ≤ 0.5 秒。
 
 ## 安裝與使用
 
@@ -75,7 +75,7 @@ Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Pyt
 3. 在 FloatLyric 開啟 **設定 → 一般 → Lyric Extractor**，選擇 `extractor\extractor.cmd`。
 4. 選擇想使用的 Whisper 模型（自動從 `faster-whisper` 偵測可下載清單）與運算裝置（`Auto` / `CUDA` / `CPU`）。
 
-> 模型（`htdemucs` 人聲分離模型與所選的 Whisper 模型）僅會在**第一次按下「產生時間軸」**時自動下載到本機快取。
+> 模型會在**第一次按下「產生時間軸」**時按語言自動懶下載到本機快取：**BS-RoFormer**（~0.64 GB）＋**HuBERT-large**（英文，~1.26 GB）＋**Wav2Vec2**（中／日文各 ~1.27 GB），三語全用時新增快取總計約 **4.45 GB**（單用英文＋BS-RoFormer 僅約 **1.9 GB**），另含中／日／其他語言所選的 Whisper 模型。
 
 ## 疑難排解
 
@@ -83,7 +83,7 @@ Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Pyt
 
 這是 Windows 的 **MPO（Multiplane Overlay，多平面疊加）** 造成的，不是 FloatLyric 的問題。MPO 啟動時，顯示卡驅動會改用另一種方式混合半透明的 bar，框就會變淡。
 
-**解法**：在 **設定 → 一般 → 外觀** 把 **背景不透明度** 調到 0.96 左右（或在 `config.toml` 設 `background_opacity = 0.96`）。框幾乎不透明，就不會被洗淡。
+**解法**：在 **設定 → 一般 → 外觀** 把 **背景不透明度** 調高（建議 `0.8`–`0.9` 以上，例如 `0.96`，或在 `config.toml` 設 `background_opacity = 0.96`）。框幾乎不透明，就不會被洗淡。
 
 不建議關閉 MPO：它會改變 Windows 合成所有程式畫面的方式。而且為了套用而強制重啟 `dwm.exe`，可能讓螢幕驅動壞掉直到重開機，色彩設定檔和 ASUS DisplayWidget Center 這類 DDC/CI 工具都會失效。
 
@@ -96,6 +96,7 @@ Lyric Extractor **完全為選配功能**。`floatlyric.exe` 本身不包含 Pyt
 - [ADR 0003](docs/adr/0003-extractor-forced-alignment.md) — Lyric Extractor 採用強制對齊（Forced Alignment）
 - [ADR 0004](docs/adr/0004-netease-second-lyric-source.md) — 加入網易雲音樂作為第二線上歌詞來源
 - [ADR 0005](docs/adr/0005-settings-window-drawn-with-direct2d.md) — 設定視窗以 Direct2D 繪製
+- [ADR 0006](docs/adr/0006-extractor-bs-roformer-and-ctc-alignment.md) — Lyric Extractor 升級為 BS-RoFormer 人聲分離與 HuBERT/Wav2Vec2 CTC 對齊
 
 ## 授權條款
 

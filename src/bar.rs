@@ -164,6 +164,14 @@ pub enum Input {
     SaveLyrics(Track, String),
     /// Move Spotify's playback position to this many ms.
     Seek(i64),
+    /// Check GitHub Releases now.
+    CheckUpdates,
+    /// Download & install the available update (or trigger Winget upgrade).
+    InstallUpdate,
+    /// Restart FloatLyric into the newly installed executable.
+    RestartApp,
+    /// Open an external URL in the default browser.
+    OpenUrl(String),
 }
 
 /// For the Settings Window, which shares the main loop's input queue.
@@ -411,7 +419,7 @@ impl LyricBar {
     /// `generate_lyrics`: `None` leaves out "generate lyrics for this track", `Some(enabled)` shows it.
     /// `has_track`: whether the items for the current track ("edit lyrics file", "search lyrics on
     /// the web") are enabled.
-    pub fn open_menu(&self, generate_lyrics: Option<bool>, has_track: bool) {
+    pub fn open_menu(&self, generate_lyrics: Option<bool>, has_track: bool, update_version: Option<&str>) {
         const SHOW_HIDE: usize = 1;
         const LOCKED: usize = 2;
         const OPEN_CONFIG: usize = 3;
@@ -424,6 +432,7 @@ impl LyricBar {
         const EDIT_LYRICS: usize = 10;
         const SEARCH_LYRICS: usize = 11;
         const SETTINGS: usize = 12;
+        const UPDATE: usize = 13;
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         let enable = |on: bool| if on { MF_ENABLED } else { MF_GRAYED };
         let t = |s: S| -> Vec<u16> { self.lang.t(s).encode_utf16().chain([0]).collect() };
@@ -447,6 +456,10 @@ impl LyricBar {
                 item(MF_STRING | enable(enabled), GENERATE_LYRICS, S::MenuGenerate);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            if let Some(ver) = update_version {
+                let text: Vec<u16> = self.lang.f(S::MenuUpdateAvailable, &[&ver]).encode_utf16().chain([0]).collect();
+                let _ = AppendMenuW(menu, MF_STRING, UPDATE, PCWSTR(text.as_ptr()));
+            }
             item(MF_STRING, SETTINGS, S::MenuSettings);
             item(MF_STRING, QUIT, S::MenuQuit);
             let mut at = POINT::default();
@@ -468,6 +481,7 @@ impl LyricBar {
                 EDIT_LYRICS => Input::EditLyrics,
                 SEARCH_LYRICS => Input::SearchLyrics,
                 SETTINGS => Input::OpenSettings,
+                UPDATE => Input::InstallUpdate,
                 QUIT => Input::Quit,
                 _ => return, // dismissed
             };

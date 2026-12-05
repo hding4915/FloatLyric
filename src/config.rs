@@ -42,6 +42,8 @@ pub struct Config {
     pub tap_undo_rewinds: bool,
     /// Entering Tap Sync rewinds Spotify to the start of the track.
     pub tap_sync_from_start: bool,
+    /// Check GitHub Releases for a newer version on startup.
+    pub check_updates: bool,
     pub hotkeys: Hotkeys,
 }
 
@@ -131,9 +133,10 @@ impl Default for Config {
             theme: Theme::System,
             language: Language::System,
             traditional_chinese: true,
-            netease_lyrics: true,
+            netease_lyrics: false,
             tap_undo_rewinds: true,
             tap_sync_from_start: false,
+            check_updates: true,
             hotkeys: Hotkeys::default(),
         }
     }
@@ -386,12 +389,13 @@ mod tests {
     fn settings_window_keys_default_and_invalid_values_fall_back() {
         let c = Config::default();
         assert_eq!((c.theme, c.language), (Theme::System, Language::System));
-        assert!(c.traditional_chinese && c.netease_lyrics && c.tap_undo_rewinds && !c.tap_sync_from_start);
+        assert!(c.traditional_chinese && !c.netease_lyrics && c.tap_undo_rewinds && !c.tap_sync_from_start && c.check_updates);
         let c = Config::parse("theme = \"dark\"
 language = \"zh-TW\"
 traditional_chinese = false
-netease_lyrics = false").unwrap();
-        assert_eq!((c.theme, c.language, c.traditional_chinese, c.netease_lyrics), (Theme::Dark, Language::ZhTw, false, false));
+netease_lyrics = true
+check_updates = false").unwrap();
+        assert_eq!((c.theme, c.language, c.traditional_chinese, c.netease_lyrics, c.check_updates), (Theme::Dark, Language::ZhTw, false, true, false));
         assert_eq!(Config::parse("theme = \"light\"
 language = \"en\"").map(|c| (c.theme, c.language)), Ok((Theme::Light, Language::En)));
         let c = Config::parse("theme = \"purple\"

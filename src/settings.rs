@@ -13,6 +13,7 @@ use crate::config::{self, Config, ExtractorDevice, Theme};
 use crate::core::Track;
 use crate::i18n::{Lang, S};
 use crate::lrc::{self, Line, Lyrics};
+use crate::update::{self, Status as UpdateStatus};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -23,8 +24,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -78,6 +80,7 @@ pub struct View {
     pub can_generate: Option<bool>,
     pub extractor_models: ExtractorModels,
     pub hotkey_problem: Option<(usize, HotkeyProblem)>,
+    pub update_status: UpdateStatus,
 }
 
 /// One Whisper model reported by `extractor --list-models`.
@@ -107,7 +110,14 @@ pub enum HotkeyProblem {
 /// The hotkey rows, in `Hotkeys::all` order.
 pub const HOTKEY_LABELS: [S; 8] = [S::HkShowHide, S::HkLock, S::HkEarlier, S::HkLater, S::HkNextCandidate, S::HkTapSync, S::HkTapNext, S::HkTapUndo];
 
-const TABS: [(S, &str); 5] = [(S::TabGeneral, "\u{2699}"), (S::TabEditLyrics, "\u{270E}"), (S::TabTiming, "\u{21C6}"), (S::TabTapSync, "\u{25C9}"), (S::TabHotkeys, "\u{2328}")];
+const TABS: [(S, &str); 6] = [
+    (S::TabGeneral, "\u{2699}"),
+    (S::TabEditLyrics, "\u{270E}"),
+    (S::TabTiming, "\u{21C6}"),
+    (S::TabTapSync, "\u{25C9}"),
+    (S::TabHotkeys, "\u{2328}"),
+    (S::TabHelp, "?"),
+];
 const EDIT_LYRICS: usize = 1;
 const TIMING: usize = 2;
 
@@ -134,6 +144,7 @@ enum Tg {
     NetEase,
     TapUndoRewinds,
     TapFromStart,
+    CheckUpdates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,6 +183,10 @@ enum B {
     TapLine,
     Leave,
     ResetHotkeys,
+    CheckUpdates,
+    InstallUpdate,
+    RestartApp,
+    OpenGitHub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,6 +208,8 @@ enum St {
     MonoHi,
     Warn,
     Hi,
+    WrapBody,
+    WrapDim,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -327,6 +344,8 @@ struct Fonts {
     big: IDWriteTextFormat,
     small: IDWriteTextFormat,
     mono: IDWriteTextFormat,
+    wrap_body: IDWriteTextFormat,
+    wrap_dim: IDWriteTextFormat,
 }
 
 fn format(dwrite: &IDWriteFactory, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<IDWriteTextFormat> {
@@ -336,6 +355,15 @@ fn format(dwrite: &IDWriteFactory, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, s
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let ellipsis = dwrite.CreateEllipsisTrimmingSign(&f)?;
         f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
+        Ok(f)
+    }
+}
+
+fn wrapped_format(dwrite: &IDWriteFactory, family: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
         Ok(f)
     }
 }
@@ -350,6 +378,8 @@ impl Fonts {
             big: format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0)?,
             small: format(dwrite, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
             mono: format(dwrite, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 12.5)?,
+            wrap_body: wrapped_format(dwrite, ui, 13.5)?,
+            wrap_dim: wrapped_format(dwrite, ui, 12.5)?,
         })
     }
 
@@ -361,6 +391,8 @@ impl Fonts {
             St::Big => &self.big,
             St::Small | St::Dim | St::Warn => &self.small,
             St::Mono | St::MonoHi => &self.mono,
+            St::WrapBody => &self.wrap_body,
+            St::WrapDim => &self.wrap_dim,
         }
     }
 }
@@ -718,6 +750,16 @@ impl Ui {
         }
     }
 
+    fn measure_wrapped(&self, s: &str, st: St, max_w: f32) -> f32 {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&wide, self.fonts.of(st), max_w, f32::MAX) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut m);
+            m.height.ceil()
+        }
+    }
+
     // ---------- layout ----------
 
     fn layout(&self) -> Vec<Item> {
@@ -732,7 +774,8 @@ impl Ui {
             EDIT_LYRICS => l.edit_lyrics(),
             TIMING => l.timing(),
             3 => l.tap_sync(),
-            _ => l.hotkeys(),
+            4 => l.hotkeys(),
+            _ => l.help(),
         }
         l.items
     }
@@ -840,7 +883,7 @@ impl Ui {
                 Draw::Selected => t.FillRectangle(&r, &brush(p.hi_soft)?),
                 Draw::Text(s, st, align) => {
                     let colour = match st {
-                        St::Dim | St::Mono => p.dim,
+                        St::Dim | St::Mono | St::WrapDim => p.dim,
                         St::MonoHi | St::Hi => p.hi,
                         St::Warn => p.warn,
                         _ => p.fg,
@@ -1032,6 +1075,7 @@ impl Ui {
                 Tg::NetEase => self.set(|c| c.netease_lyrics = !c.netease_lyrics),
                 Tg::TapUndoRewinds => self.set(|c| c.tap_undo_rewinds = !c.tap_undo_rewinds),
                 Tg::TapFromStart => self.set(|c| c.tap_sync_from_start = !c.tap_sync_from_start),
+                Tg::CheckUpdates => self.set(|c| c.check_updates = !c.check_updates),
             },
             Id::Choice(ch) => {
                 let items = match ch {
@@ -1135,6 +1179,10 @@ impl Ui {
             B::Undo => push(Input::TapUndoHotkey),
             B::TapLine => push(Input::TapNextHotkey),
             B::ResetHotkeys => push(Input::ResetHotkeys),
+            B::CheckUpdates => push(Input::CheckUpdates),
+            B::InstallUpdate => push(Input::InstallUpdate),
+            B::RestartApp => push(Input::RestartApp),
+            B::OpenGitHub => push(Input::OpenUrl(update::REPO_URL.into())),
         }
         None
     }
@@ -1557,6 +1605,97 @@ impl L<'_> {
                 l.row(l.t(S::Extractor), None, vec![(300.0, None, Draw::Text(extractor, St::Mono, Align::Right)), choose]);
             }
         });
+        let check_updates = c.check_updates;
+        self.group_title(self.t(S::Updates));
+        self.group(|l| {
+            l.row(l.t(S::CheckUpdates), Some((l.t(S::CheckUpdatesHint).into(), St::Dim)), l.toggle(Tg::CheckUpdates, check_updates));
+            l.update_status_row(false);
+        });
+    }
+
+    fn update_status_row(&mut self, with_github: bool) {
+        let ver = env!("CARGO_PKG_VERSION");
+        let (label, hint, action) = match &self.ui.view.update_status {
+            UpdateStatus::Idle => (
+                self.ui.lang.f(S::CurrentVersion, &[&ver]),
+                None,
+                self.button(self.t(S::CheckNow), B::CheckUpdates, false, true),
+            ),
+            UpdateStatus::Checking => (
+                self.ui.lang.f(S::CurrentVersion, &[&ver]),
+                Some((self.t(S::UpdateChecking).into(), St::Dim)),
+                self.button(self.t(S::CheckNow), B::CheckUpdates, false, false),
+            ),
+            UpdateStatus::UpToDate => (
+                self.ui.lang.f(S::UpdateUpToDate, &[&ver]),
+                None,
+                self.button(self.t(S::CheckNow), B::CheckUpdates, false, true),
+            ),
+            UpdateStatus::Available(rel) => (
+                self.ui.lang.f(S::UpdateAvailable, &[&rel.version, &ver]),
+                None,
+                self.button(self.t(S::UpdateNow), B::InstallUpdate, true, true),
+            ),
+            UpdateStatus::Updating(target) => (
+                self.ui.lang.f(S::UpdateDownloading, &[target]),
+                None,
+                self.button(self.t(S::UpdateNow), B::InstallUpdate, true, false),
+            ),
+            UpdateStatus::Updated(target) => (
+                self.ui.lang.f(S::UpdateReady, &[target]),
+                None,
+                self.button(self.t(S::RestartNow), B::RestartApp, true, true),
+            ),
+            UpdateStatus::Failed(err) => (
+                self.ui.lang.f(S::CurrentVersion, &[&ver]),
+                Some((self.ui.lang.f(S::UpdateFailed, &[err]), St::Warn)),
+                self.button(self.t(S::CheckNow), B::CheckUpdates, false, true),
+            ),
+        };
+        let mut controls = Vec::new();
+        if with_github {
+            controls.push(self.button(self.t(S::OpenGitHub), B::OpenGitHub, false, true));
+        }
+        controls.push(action);
+        self.row(&label, hint, controls);
+    }
+
+    /// A multi-line wrapped paragraph inside a group panel.
+    fn para(&mut self, heading: Option<&str>, body: &str, body_style: St) {
+        if !std::mem::take(&mut self.first) {
+            self.push(rect(X0 + 1.0, self.y, X1 - 1.0, self.y + 1.0), None, Draw::Rule);
+        }
+        let left = X0 + 14.0;
+        let right = X1 - 14.0;
+        let max_w = right - left;
+        self.y += 12.0;
+        if let Some(h) = heading {
+            self.text(rect(left, self.y, right, self.y + 20.0), h, St::Bold, Align::Left);
+            self.y += 24.0;
+        }
+        let h = self.ui.measure_wrapped(body, body_style, max_w).max(18.0);
+        self.text(rect(left, self.y, right, self.y + h + 2.0), body, body_style, Align::Left);
+        self.y += h + 14.0;
+    }
+
+    fn help(&mut self) {
+        for (title, body) in [
+            (S::HelpBarTitle, S::HelpBarBody),
+            (S::HelpSourcesTitle, S::HelpSourcesBody),
+            (S::HelpEditingTitle, S::HelpEditingBody),
+            (S::HelpExtractorTitle, S::HelpExtractorBody),
+            (S::HelpHotkeysTitle, S::HelpHotkeysBody),
+        ] {
+            self.group_title(self.t(title));
+            self.group(|l| l.para(None, l.t(body), St::WrapBody));
+        }
+        self.group_title(self.t(S::HelpFaqTitle));
+        self.group(|l| {
+            l.para(Some(l.t(S::HelpFaqMpoQ)), l.t(S::HelpFaqMpoA), St::WrapDim);
+            l.para(Some(l.t(S::HelpFaqSpotifyQ)), l.t(S::HelpFaqSpotifyA), St::WrapDim);
+        });
+        self.group_title(self.t(S::HelpAboutTitle));
+        self.group(|l| l.update_status_row(true));
     }
 
     fn edit_lyrics(&mut self) {

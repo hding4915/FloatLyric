@@ -6,8 +6,8 @@ A lightweight, native Windows floating lyrics bar for Spotify — built with Rus
 
 - **Tiny & fast**: ~3.5 MB single executable, ~30 MB RAM idle, ~0% CPU during normal lyric playback.
 - **Zero Spotify setup**: Reads track info, playback position, and seeks directly via Windows SMTC — no Spotify API keys or browser extensions required.
-- **Multi-source lyrics**: Local `.lrc` folder → [LRCLIB](https://lrclib.net/) → NetEase Cloud Music, with automatic local caching.
-- **Built-in Settings Window**: Dark/light themes (or follow Windows) and English / Traditional Chinese UI.
+- **Multi-source lyrics**: Local `.lrc` folder → [LRCLIB](https://lrclib.net/) → optional NetEase Cloud Music fallback (opt-in, off by default), with automatic local caching.
+- **Built-in Settings Window**: Dark/light themes (or follow Windows), English / Traditional Chinese UI, built-in Help tab, and GitHub Releases update checker.
 
 ## Features
 
@@ -17,7 +17,7 @@ A lightweight, native Windows floating lyrics bar for Spotify — built with Rus
 - **Timing Adjustment**: Shift whole-track offset or a selected range of lines (clamped so lines never cross neighbours), and double-click any line to seek Spotify directly to that line.
 - **Tap Sync**: Tap along to time plain lyrics manually, with optional rewind-on-undo and start-from-beginning.
 - **Global Hotkeys**: Record custom global shortcuts with duplicate and system-conflict detection.
-- **Optional AI Lyric Extractor**: Force-align plain lyrics against official YouTube audio using Demucs + `faster-whisper` (`stable-ts`), with dynamic model discovery and `auto` / `cuda` / `cpu` device selection.
+- **Optional AI Lyric Extractor**: Force-align plain lyrics against official YouTube audio using **BS-RoFormer** vocal separation (CUDA; `htdemucs` on CPU) + **HuBERT / Wav2Vec2** CTC alignment (with `faster-whisper` consensus for Chinese/Japanese), reaching **94%** (15-song Dev) / **93.5%** (8-song Holdout) lines within ≤ 0.5 s across 23 EN/ZH/JA benchmark tracks.
 
 ## Installation
 
@@ -75,7 +75,7 @@ To enable AI timestamp generation for plain lyrics:
 3. In FloatLyric, open **Settings → General → Lyric Extractor** and select `extractor\extractor.cmd`.
 4. Choose your preferred Whisper model (dynamically discovered from `faster-whisper`) and compute device (`Auto` / `CUDA` / `CPU`).
 
-> Models (`htdemucs` for vocal separation and the selected Whisper model) are downloaded automatically to your local Hugging Face / PyTorch cache on the **first run** of "Generate Timing".
+> Models are lazy-downloaded per language to your local Hugging Face / PyTorch cache on the **first run** of "Generate lyrics": **BS-RoFormer** (~0.64 GB) + **HuBERT-large** (`en`, ~1.26 GB) + **Wav2Vec2** (`zh` / `ja`, ~1.27 GB each) — **~4.45 GB** total if all 3 languages are used (**~1.9 GB** for English + BS-RoFormer alone), plus the selected Whisper model for `zh`/`ja`/fallback languages.
 
 ## Troubleshooting
 
@@ -83,7 +83,7 @@ To enable AI timestamp generation for plain lyrics:
 
 This comes from Windows' **MPO (Multiplane Overlay)**, not from FloatLyric. When MPO kicks in, the display driver blends the translucent bar differently, and the box washes out.
 
-**Fix**: in **Settings → General → Appearance**, raise **Background opacity** to about 0.96 (or set `background_opacity = 0.96` in `config.toml`). A nearly opaque box leaves nothing to wash out.
+**Fix**: in **Settings → General → Appearance**, raise **Background opacity** (e.g. `0.8`–`0.9+`, such as `0.96`, or set `background_opacity = 0.96` in `config.toml`). A nearly opaque box leaves nothing to wash out.
 
 Disabling MPO system-wide is not recommended: it changes how Windows composites every app. Restarting `dwm.exe` to apply it can also break the monitor driver until the next reboot, which resets colour profiles and DDC/CI tools such as ASUS DisplayWidget Center.
 
@@ -96,6 +96,7 @@ Design decisions are documented as ADRs under [`docs/adr/`](docs/adr/):
 - [ADR 0003](docs/adr/0003-extractor-forced-alignment.md) — Forced alignment for Lyric Extractor
 - [ADR 0004](docs/adr/0004-netease-second-lyric-source.md) — NetEase as a second online lyrics source
 - [ADR 0005](docs/adr/0005-settings-window-drawn-with-direct2d.md) — Settings Window drawn with Direct2D
+- [ADR 0006](docs/adr/0006-extractor-bs-roformer-and-ctc-alignment.md) — Lyric Extractor: BS-RoFormer vocal separation and HuBERT/Wav2Vec2 CTC alignment
 
 ## License
 

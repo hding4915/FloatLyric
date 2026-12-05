@@ -10,3 +10,4 @@ pub mod netease;
 pub mod settings;
 pub mod smtc;
 pub mod startup;
+pub mod update;

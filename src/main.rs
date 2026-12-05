@@ -7,7 +7,7 @@ use floatlyric::config::{Config, ExtractorDevice};
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
 use floatlyric::i18n::{Lang, S};
 use floatlyric::settings::{self, HotkeyProblem};
-use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::NetEase, smtc::Smtc, startup};
+use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::NetEase, smtc::Smtc, startup, update};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,15 +17,33 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
 }
 
+enum Exit {
+    Quit,
+    Restart(PathBuf),
+}
+
+enum UpdateMsg {
+    Checked { manual: bool, result: Result<Option<update::Release>, String> },
+    Installed { exe: PathBuf, release: update::Release, result: Result<(), String> },
+}
+
 fn main() -> windows::core::Result<()> {
     // One instance only: a second one would double the hotkeys, tray icon and gear.
-    let _single = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("FloatLyric.SingleInstance"))? };
+    let single = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("FloatLyric.SingleInstance"))? };
     if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
         return Ok(());
     }
+    update::cleanup_old_exe();
     let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config);
+    let exit = run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config);
+    // Release the single-instance mutex before spawning the new executable so it doesn't exit immediately.
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(single);
+    }
+    if let Exit::Restart(exe) = exit {
+        let _ = std::process::Command::new(exe).spawn();
+    }
     Ok(())
 }
 
@@ -213,7 +231,7 @@ fn lyrics_folder(config: &Config) -> LyricsFolder {
 }
 
 /// `sources`: the online LyricSources in lookup order.
-fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile) {
+fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile) -> Exit {
     let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
     // Where the current lyrics came from, for the Settings Window ("Local", "LRCLIB", "NetEase").
@@ -222,6 +240,18 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
     // Async `--list-models` results, cached per configured `lyric_extractor` path.
     let (models_tx, models_rx) = mpsc::channel::<(PathBuf, Option<Vec<settings::ExtractorModel>>)>();
     let mut models_cache: Option<(PathBuf, settings::ExtractorModels)> = None;
+    let (update_tx, update_rx) = mpsc::channel::<UpdateMsg>();
+    let mut update_status = update::Status::Idle;
+    let spawn_update_check = |manual: bool, tx: &mpsc::Sender<UpdateMsg>| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let result = update::check(env!("CARGO_PKG_VERSION"));
+            let _ = tx.send(UpdateMsg::Checked { manual, result });
+        });
+    };
+    if config.config.check_updates {
+        spawn_update_check(false, &update_tx);
+    }
     let refresh_models = |exe: &Path, cache: &mut Option<(PathBuf, settings::ExtractorModels)>| {
         if !cache.as_ref().is_some_and(|(p, m)| p == exe && matches!(m, settings::ExtractorModels::Ready(_))) {
             *cache = Some((exe.to_path_buf(), settings::ExtractorModels::Loading));
@@ -290,13 +320,17 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     restyle = true;
                 }
                 Input::OpenMenu => {
-                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), core.track().is_some());
+                    let update_ver = match &update_status {
+                        update::Status::Available(r) => Some(r.version.as_str()),
+                        _ => None,
+                    };
+                    lyric_bar.open_menu(config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()), core.track().is_some(), update_ver);
                 }
                 Input::OpenSettings => {
                     if let Some(exe) = config.config.lyric_extractor.as_deref() {
                         refresh_models(exe, &mut models_cache);
                     }
-                    settings::open(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache));
+                    settings::open(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache, &update_status));
                 }
                 Input::EditLyrics => {
                     if let Some(track) = core.track() {
@@ -379,7 +413,46 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     }
                 }
                 Input::Seek(ms) => media.seek(ms),
-                Input::Quit => return,
+                Input::CheckUpdates => {
+                    if !matches!(update_status, update::Status::Checking | update::Status::Updating(_)) {
+                        update_status = update::Status::Checking;
+                        spawn_update_check(true, &update_tx);
+                    }
+                }
+                Input::InstallUpdate => {
+                    if let update::Status::Available(release) = update_status.clone() {
+                        match std::env::current_exe() {
+                            Ok(exe) if update::is_winget_install(&exe) => {
+                                if bar::ask(&lang.f(S::AskWingetUpgrade, &[&update::WINGET_ID])) {
+                                    match update::launch_winget_upgrade() {
+                                        Ok(()) => return Exit::Quit,
+                                        Err(e) => bar::report_error(&e),
+                                    }
+                                }
+                            }
+                            Ok(exe) => {
+                                update_status = update::Status::Updating(release.version.clone());
+                                let tx = update_tx.clone();
+                                std::thread::spawn(move || {
+                                    let result = update::install_in_place(&exe, &release);
+                                    let _ = tx.send(UpdateMsg::Installed { exe, release, result });
+                                });
+                            }
+                            Err(e) => {
+                                if bar::ask(&lang.f(S::UpdateInstallFailed, &[&e])) {
+                                    bar::open_file(Path::new(&release.html_url));
+                                }
+                            }
+                        }
+                    }
+                }
+                Input::RestartApp => {
+                    if let Ok(exe) = std::env::current_exe() {
+                        return Exit::Restart(exe);
+                    }
+                }
+                Input::OpenUrl(url) => bar::open_file(Path::new(&url)),
+                Input::Quit => return Exit::Quit,
             }
         }
         if restyle {
@@ -473,8 +546,41 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
         if tick {
             lyric_bar.track_hover(now_ms()); // after drawing, so the gear follows this tick's bar size
         }
+        for msg in update_rx.try_iter() {
+            match msg {
+                UpdateMsg::Checked { manual, result } => match result {
+                    Ok(Some(rel)) => update_status = update::Status::Available(rel),
+                    Ok(None) => {
+                        if manual {
+                            update_status = update::Status::UpToDate;
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            update_status = update::Status::Failed(e);
+                        } else {
+                            eprintln!("Update check failed: {e}");
+                        }
+                    }
+                },
+                UpdateMsg::Installed { exe, release, result } => match result {
+                    Ok(()) => {
+                        update_status = update::Status::Updated(release.version.clone());
+                        if bar::ask(&lang.f(S::AskRestart, &[&release.version])) {
+                            return Exit::Restart(exe);
+                        }
+                    }
+                    Err(e) => {
+                        update_status = update::Status::Available(release.clone());
+                        if bar::ask(&lang.f(S::UpdateInstallFailed, &[&e])) {
+                            bar::open_file(Path::new(&release.html_url));
+                        }
+                    }
+                },
+            }
+        }
         if settings::is_open() {
-            settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache));
+            settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache, &update_status));
         }
         // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was.
         // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
@@ -504,6 +610,7 @@ fn view(
     source: &Option<(core::Track, &'static str)>,
     problem: &Option<(usize, HotkeyProblem)>,
     models_cache: &Option<(PathBuf, settings::ExtractorModels)>,
+    update_status: &update::Status,
 ) -> settings::View {
     let track = core.track().cloned();
     let extractor_models = match (&config.config.lyric_extractor, models_cache) {
@@ -523,6 +630,7 @@ fn view(
         can_generate: config.config.lyric_extractor.as_ref().map(|_| core.can_generate_lyrics()),
         extractor_models,
         hotkey_problem: problem.clone(),
+        update_status: update_status.clone(),
         track,
     }
 }
@@ -641,10 +749,10 @@ mod tests {
     #[test]
     fn active_sources_respects_netease_toggle() {
         let all: &[&'static (dyn LyricSource + Sync)] = &[&Lrclib, &NetEase];
-        let enabled = Config::default();
-        assert_eq!(active_sources(all, &enabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB", "NetEase"]);
-
-        let disabled = Config { netease_lyrics: false, ..Config::default() };
+        let disabled = Config::default();
         assert_eq!(active_sources(all, &disabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB"]);
+
+        let enabled = Config { netease_lyrics: true, ..Config::default() };
+        assert_eq!(active_sources(all, &enabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB", "NetEase"]);
     }
 }
