@@ -222,6 +222,74 @@ fn parse_model_list(stdout: &str) -> Option<Vec<settings::ExtractorModel>> {
     (!models.is_empty()).then_some(models)
 }
 
+/// Queries `extractor --check-missing --model <model> --device <device> <plain.txt>` with a 15 s timeout.
+/// Returns `None` on failure/unsupported extractor (caller proceeds without prompting), or `Some(missing)`.
+fn check_missing_models(exe: &Path, model: &str, device: ExtractorDevice, plain: &str) -> Option<Vec<(String, u64)>> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const TIMEOUT: Duration = Duration::from_secs(15);
+
+    static CHECK_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let id = CHECK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let input = std::env::temp_dir().join(format!("floatlyric-check-{}-{id}.txt", std::process::id()));
+    std::fs::write(&input, plain).ok()?;
+    let result = (|| {
+        let mut child = std::process::Command::new(exe)
+            .args(["--check-missing", "--model", model, "--device", device.as_str()])
+            .arg(&input)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if start.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        if !status.success() {
+            return None;
+        }
+        parse_missing_models(&reader.join().ok()?)
+    })();
+    let _ = std::fs::remove_file(&input);
+    result
+}
+
+fn parse_missing_models(stdout: &str) -> Option<Vec<(String, u64)>> {
+    let mut missing = Vec::new();
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (name, size) = line.split_once('\t')?;
+        let name = name.trim();
+        let size_mb: u64 = size.trim().parse().ok()?;
+        if name.is_empty() {
+            return None;
+        }
+        missing.push((name.into(), size_mb));
+    }
+    Some(missing)
+}
+
+fn format_size_mb(mb: u64) -> String {
+    if mb >= 1000 { format!("{:.1} GB", mb as f64 / 1000.0) } else { format!("{mb} MB") }
+}
+
 /// The configured Lyrics Folder, or the default one.
 fn lyrics_folder(config: &Config) -> LyricsFolder {
     match &config.lyrics_folder {
@@ -508,6 +576,20 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                         let device = config.config.lyric_extractor_device;
                         let (tx, models_tx, store) = (tx.clone(), models_tx.clone(), store.clone());
                         std::thread::spawn(move || {
+                            if let Some(missing) = check_missing_models(&exe, &model, device, &text)
+                                && !missing.is_empty()
+                            {
+                                let total_mb: u64 = missing.iter().map(|(_, mb)| *mb).sum();
+                                let list = missing
+                                    .iter()
+                                    .map(|(name, mb)| format!("• {name} (~{})", format_size_mb(*mb)))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                if !bar::ask(&lang.f(S::AskDownloadModels, &[&format_size_mb(total_mb), &list])) {
+                                    let _ = tx.send(Event::GenerateFailed(track));
+                                    return;
+                                }
+                            }
                             let progress = |line: &str| drop(tx.send(Event::GenerateProgress(track.clone(), line.into())));
                             match extract(&exe, &model, device, &track, &text, &store, progress) {
                                 Ok(found) => {
@@ -745,6 +827,24 @@ mod tests {
 
         let (fail, _) = stub("models-fail", "@echo off\r\nexit /b 1\r\n");
         assert_eq!(list_extractor_models(&fail), None);
+    }
+
+    #[test]
+    fn check_missing_models_parses_missing_empty_and_unsupported() {
+        let (exe, _) = stub("missing-some", "@echo off\r\necho BS-RoFormer\t640\r\necho Whisper large-v3\t3000\r\n");
+        assert_eq!(
+            check_missing_models(&exe, "large-v3", ExtractorDevice::Cuda, "你好"),
+            Some(vec![("BS-RoFormer".into(), 640), ("Whisper large-v3".into(), 3000)])
+        );
+
+        let (cached, _) = stub("missing-none", "@echo off\r\n");
+        assert_eq!(check_missing_models(&cached, "large-v3", ExtractorDevice::Auto, "hello"), Some(vec![]));
+
+        let (unsupported, _) = stub("missing-bad", "@echo off\r\necho error: unrecognized arguments\r\nexit /b 2\r\n");
+        assert_eq!(check_missing_models(&unsupported, "large-v3", ExtractorDevice::Auto, "hello"), None);
+
+        assert_eq!(format_size_mb(640), "640 MB");
+        assert_eq!(format_size_mb(3640), "3.6 GB");
     }
 
     #[test]

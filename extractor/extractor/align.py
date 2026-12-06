@@ -1,16 +1,41 @@
 """The model steps: BS-RoFormer (CUDA) / demucs (CPU) vocal separation, then CTC / stable-ts forced alignment."""
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
-from .ctc import CTC_MODELS, align_ctc, fuse_whisper_ctc
+from .ctc import CTC_MODEL_LABELS, CTC_MODEL_SIZES_MB, CTC_MODELS, align_ctc, fuse_whisper_ctc, is_ctc_cached
 from .youtube_source import data_dir
 
 WHISPER_MODEL = "large-v3"  # faster-whisper; reuses the Hugging Face cache, no openai-whisper checkpoint
 BS_ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+BS_ROFORMER_SIZE_MB = 640
+HTDEMUCS_SIZE_MB = 80
+_WHISPER_SIZES_MB: dict[str, int] = {
+    "tiny": 75,
+    "tiny.en": 75,
+    "base": 145,
+    "base.en": 145,
+    "small": 480,
+    "small.en": 480,
+    "distil-small.en": 340,
+    "medium": 1500,
+    "medium.en": 1500,
+    "distil-medium.en": 790,
+    "distil-large-v2": 1500,
+    "distil-large-v3": 1500,
+    "distil-large-v3.5": 1500,
+    "large-v3-turbo": 1600,
+    "turbo": 1600,
+    "large-v1": 3000,
+    "large-v2": 3000,
+    "large-v3": 3000,
+    "large": 3000,
+}
 # Share of words that may come back with zero duration before stable-ts aborts. The spec leaves the value open;
 # shortcut: a guess, tune it once eval.py has numbers.
 FAILURE_THRESHOLD = 0.3
@@ -68,18 +93,68 @@ def list_models() -> list[tuple[str, bool]]:
     return out
 
 
-def separate_vocals(audio: Path, device: str = "cuda") -> Path:
+def is_bs_roformer_cached() -> bool:
+    ckpt = data_dir() / "models" / "roformer" / BS_ROFORMER_MODEL
+    return ckpt.is_file() and ckpt.stat().st_size > 0
+
+
+def is_htdemucs_cached() -> bool:
+    from huggingface_hub import try_to_load_from_cache
+
+    if isinstance(try_to_load_from_cache("adefossez/HTDemucs", "htdemucs.yaml"), str):
+        return True
+    torch_home = Path(os.environ.get("TORCH_HOME", Path.home() / ".cache" / "torch"))
+    checkpoints = torch_home / "hub" / "checkpoints"
+    return checkpoints.is_dir() and any(checkpoints.glob("955717e8*.th"))
+
+
+def is_whisper_cached(model_name: str) -> bool:
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub import try_to_load_from_cache
+
+    repo_id = _MODELS.get(model_name, model_name)
+    return isinstance(try_to_load_from_cache(repo_id, "model.bin"), str)
+
+
+def _whisper_size_mb(model_name: str) -> int:
+    return _WHISPER_SIZES_MB.get(model_name, 1500)
+
+
+def _format_size_mb(mb: int) -> str:
+    return f"{mb / 1000:.1f} GB" if mb >= 1000 else f"{mb} MB"
+
+
+def missing_models(language: str, model_name: str = WHISPER_MODEL, device: str = "cuda") -> list[tuple[str, int]]:
+    """Uncached (display_name, approx_mb) models required for `language` on `device`."""
+    missing: list[tuple[str, int]] = []
+    if device == "cuda":
+        if not is_bs_roformer_cached():
+            missing.append(("BS-RoFormer", BS_ROFORMER_SIZE_MB))
+    else:
+        if not is_htdemucs_cached():
+            missing.append(("htdemucs", HTDEMUCS_SIZE_MB))
+    if language != "en" and not is_whisper_cached(model_name):
+        missing.append((f"Whisper {model_name}", _whisper_size_mb(model_name)))
+    if language in CTC_MODELS and not is_ctc_cached(language):
+        missing.append((CTC_MODEL_LABELS[language], CTC_MODEL_SIZES_MB[language]))
+    return missing
+
+
+def separate_vocals(audio: Path, device: str = "cuda", *, on_stage: Callable[[str], None] | None = None) -> Path:
     """Separate vocals (BS-RoFormer on CUDA cached as vocals_bs.wav; htdemucs on CPU cached as vocals.wav)."""
     if device == "cuda":
-        return _separate_bs_roformer(audio)
-    return _separate_htdemucs(audio, device=device)
+        return _separate_bs_roformer(audio, on_stage=on_stage)
+    return _separate_htdemucs(audio, device=device, on_stage=on_stage)
 
 
-def _separate_bs_roformer(audio: Path) -> Path:
+def _separate_bs_roformer(audio: Path, *, on_stage: Callable[[str], None] | None = None) -> Path:
     """BS-RoFormer vocals (+4 dB SDR over htdemucs), cached as vocals_bs.wav next to the audio."""
     vocals = audio.with_name("vocals_bs.wav")
     if vocals.is_file() and vocals.stat().st_size:
         return vocals
+    downloading = on_stage is not None and not is_bs_roformer_cached()
+    if downloading and on_stage is not None:
+        on_stage(f"2/3 Downloading BS-RoFormer (~{BS_ROFORMER_SIZE_MB} MB)...")
     from audio_separator.separator import Separator
 
     model_dir = data_dir() / "models" / "roformer"
@@ -104,6 +179,8 @@ def _separate_bs_roformer(audio: Path) -> Path:
             mdxc_params={"overlap": 2},
         )
         sep.load_model(model_filename=BS_ROFORMER_MODEL)
+        if downloading and on_stage is not None:
+            on_stage("2/3 Separating vocals")
         # Short custom output name avoids Windows MAX_PATH failures in deep cache directories.
         files = sep.separate(str(wav_in), custom_output_names={"Vocals": "vocals"})
         out_path = Path(files[0]) if Path(files[0]).is_absolute() else tmp_dir / files[0]
@@ -113,14 +190,19 @@ def _separate_bs_roformer(audio: Path) -> Path:
     return vocals
 
 
-def _separate_htdemucs(audio: Path, device: str = "cpu") -> Path:
+def _separate_htdemucs(audio: Path, device: str = "cpu", *, on_stage: Callable[[str], None] | None = None) -> Path:
     """htdemucs vocals, cached as vocals.wav next to the audio so re-runs skip separation."""
     vocals = audio.with_name("vocals.wav")
     if vocals.is_file() and vocals.stat().st_size:
         return vocals
+    downloading = on_stage is not None and not is_htdemucs_cached()
+    if downloading and on_stage is not None:
+        on_stage(f"2/3 Downloading htdemucs (~{HTDEMUCS_SIZE_MB} MB)...")
     from demucs.api import Separator, save_audio
 
     separator = Separator(model="htdemucs", device=device)
+    if downloading and on_stage is not None:
+        on_stage("2/3 Separating vocals")
     _, stems = separator.separate_audio_file(audio)
     partial = audio.with_name("vocals.tmp.wav")  # save_audio picks the format from the suffix
     save_audio(stems["vocals"], partial, samplerate=separator.samplerate)
@@ -149,19 +231,19 @@ def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
 
 
 def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
-                model=None, ctc_bundle=None) -> Timed:
+                model=None, ctc_bundle=None, on_stage: Callable[[str], None] | None = None) -> Timed:
     """(start, end, line) per line. Uses HuBERT CTC for English, Whisper+CTC consensus for zh/ja, Whisper otherwise."""
     if language == "en":
-        return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+        return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle, on_stage=on_stage)
     try:
-        whisper_timed = _align_whisper(vocals, lines, language, model_name=model_name, device=device, model=model)
+        whisper_timed = _align_whisper(vocals, lines, language, model_name=model_name, device=device, model=model, on_stage=on_stage)
     except AlignmentError:
         if language in CTC_MODELS:
-            return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+            return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle, on_stage=on_stage)
         raise
     if language in CTC_MODELS:
         try:
-            ctc_timed = align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle)
+            ctc_timed = align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle, on_stage=on_stage)
             return fuse_whisper_ctc(whisper_timed, ctc_timed)
         except Exception:
             return whisper_timed
@@ -169,14 +251,19 @@ def align_lines(vocals: Path, lines: list[str], language: str, model_name: str =
 
 
 def _align_whisper(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
-                   model=None) -> Timed:
+                   model=None, on_stage: Callable[[str], None] | None = None) -> Timed:
     """(start, end, line) per line via stable-ts forced alignment, from first word start and last word end."""
     if model is None:
+        downloading = on_stage is not None and not is_whisper_cached(model_name)
+        if downloading and on_stage is not None:
+            on_stage(f"3/3 Downloading Whisper {model_name} (~{_format_size_mb(_whisper_size_mb(model_name))})...")
         import stable_whisper
 
         # int8 quantization degrades cross-attention weights used by forced alignment, causing high word-failure rates.
         compute_type = "float16" if device == "cuda" else "float32"
         model = stable_whisper.load_faster_whisper(model_name, device=device, compute_type=compute_type)
+        if downloading and on_stage is not None:
+            on_stage("3/3 Aligning lyrics")
     vad = True
     words = _align(model, vocals, lines, language, vad=vad)
     timed = to_timed(words, lines)

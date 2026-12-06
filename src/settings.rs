@@ -1579,7 +1579,7 @@ impl L<'_> {
         let model_hint = match &v.extractor_models {
             ExtractorModels::Loading => Some((self.t(S::ModelsLoading).into(), St::Dim)),
             ExtractorModels::Unavailable => Some((self.t(S::ModelsUnavailable).into(), St::Dim)),
-            ExtractorModels::Ready(_) => None,
+            ExtractorModels::Ready(_) => Some((self.t(S::ExtractorModelHint).into(), St::Dim)),
         };
         let device_label = match c.lyric_extractor_device {
             ExtractorDevice::Auto => self.t(S::DeviceAuto),

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from extractor.__main__ import main, parse_args
-from extractor.align import AlignmentError, line_start, list_models, patch_failed_lines, resolve_device, unsure_runs
+from extractor.align import AlignmentError, line_start, list_models, missing_models, patch_failed_lines, resolve_device, unsure_runs
 from extractor.ctc import fuse_whisper_ctc
 
 
@@ -173,6 +173,88 @@ class DeviceAndModelTests(unittest.TestCase):
             timed = align_lines(Path("vocals_bs.wav"), ["hello"], "en", device="cpu")
         self.assertEqual(timed, [(1.0, 2.0, "hello")])
         mock_ctc.assert_called_once()
+
+
+class MissingModelsAndStagesTests(unittest.TestCase):
+    def test_missing_models_english_skips_whisper_on_cuda_and_cpu(self):
+        with (
+            patch("extractor.align.is_bs_roformer_cached", return_value=False),
+            patch("extractor.align.is_htdemucs_cached", return_value=False),
+            patch("extractor.align.is_whisper_cached", return_value=False),
+            patch("extractor.align.is_ctc_cached", return_value=False),
+        ):
+            cuda = missing_models("en", model_name="large-v3", device="cuda")
+            cpu = missing_models("en", model_name="large-v3", device="cpu")
+        self.assertEqual([n for n, _ in cuda], ["BS-RoFormer", "English alignment model (HuBERT-large)"])
+        self.assertEqual([n for n, _ in cpu], ["htdemucs", "English alignment model (HuBERT-large)"])
+
+    def test_missing_models_zh_ja_include_vocal_whisper_and_ctc(self):
+        with (
+            patch("extractor.align.is_bs_roformer_cached", return_value=False),
+            patch("extractor.align.is_htdemucs_cached", return_value=False),
+            patch("extractor.align.is_whisper_cached", return_value=False),
+            patch("extractor.align.is_ctc_cached", return_value=False),
+        ):
+            zh_cuda = missing_models("zh", model_name="small", device="cuda")
+            ja_cpu = missing_models("ja", model_name="large-v3", device="cpu")
+        self.assertEqual(zh_cuda, [("BS-RoFormer", 640), ("Whisper small", 480), ("Chinese alignment model (Wav2Vec2)", 1270)])
+        self.assertEqual(ja_cpu, [("htdemucs", 80), ("Whisper large-v3", 3000), ("Japanese alignment model (Wav2Vec2)", 1270)])
+
+    def test_missing_models_other_languages_skip_ctc_and_cached_returns_empty(self):
+        with (
+            patch("extractor.align.is_bs_roformer_cached", return_value=False),
+            patch("extractor.align.is_htdemucs_cached", return_value=False),
+            patch("extractor.align.is_whisper_cached", return_value=False),
+            patch("extractor.align.is_ctc_cached", return_value=False),
+        ):
+            fr_cuda = missing_models("fr", model_name="medium", device="cuda")
+            fr_cpu = missing_models("fr", model_name="medium", device="cpu")
+        self.assertEqual(fr_cuda, [("BS-RoFormer", 640), ("Whisper medium", 1500)])
+        self.assertEqual(fr_cpu, [("htdemucs", 80), ("Whisper medium", 1500)])
+
+        with (
+            patch("extractor.align.is_bs_roformer_cached", return_value=True),
+            patch("extractor.align.is_whisper_cached", return_value=True),
+            patch("extractor.align.is_ctc_cached", return_value=True),
+        ):
+            self.assertEqual(missing_models("zh", model_name="large-v3", device="cuda"), [])
+
+    def test_cli_check_missing_prints_tab_separated_models(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lyrics_file = Path(tmp) / "lyrics.txt"
+            lyrics_file.write_text("你好世界\n", encoding="utf-8")
+            buf = io.StringIO()
+            with (
+                patch("extractor.__main__.resolve_device", return_value="cuda"),
+                patch("extractor.__main__.missing_models", return_value=[("BS-RoFormer", 640), ("Whisper large-v3", 3000)]),
+                patch("sys.__stdout__", buf),
+            ):
+                rc = main(["--check-missing", "--model", "large-v3", "--device", "auto", str(lyrics_file)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().splitlines(), ["BS-RoFormer\t640", "Whisper large-v3\t3000"])
+
+    def test_whisper_emits_download_stage_only_when_uncached(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        word = SimpleNamespace(start=1.0, end=2.0, probability=0.9)
+        fake_result = SimpleNamespace(segments=[SimpleNamespace(words=[word])])
+        fake_model = SimpleNamespace(align=lambda *a, **kw: fake_result)
+        stages_uncached: list[str] = []
+        stages_cached: list[str] = []
+
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: fake_model)}):
+            with patch("extractor.align.is_whisper_cached", return_value=False):
+                align_lines(Path("vocals.wav"), ["bonjour"], "fr", model_name="small", device="cpu", on_stage=stages_uncached.append)
+            with patch("extractor.align.is_whisper_cached", return_value=True):
+                align_lines(Path("vocals.wav"), ["bonjour"], "fr", model_name="small", device="cpu", on_stage=stages_cached.append)
+
+        self.assertEqual(stages_uncached, ["3/3 Downloading Whisper small (~480 MB)...", "3/3 Aligning lyrics"])
+        self.assertEqual(stages_cached, [])
 
 
 if __name__ == "__main__":

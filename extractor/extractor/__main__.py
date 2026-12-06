@@ -10,7 +10,7 @@ import io
 import sys
 from pathlib import Path
 
-from .align import AlignmentError, WHISPER_MODEL, align_lines, list_models, resolve_device, separate_vocals
+from .align import AlignmentError, WHISPER_MODEL, align_lines, list_models, missing_models, resolve_device, separate_vocals
 from .lyrics import clean_lines, detect_language, format_lrc
 from .youtube_source import YouTubeSourceError, fetch_official_audio
 
@@ -22,6 +22,7 @@ class Failure(Exception):
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="extractor", description="Generate Synced Lyrics from a track's official YouTube audio.")
     parser.add_argument("--list-models", action="store_true", help="print available models (<name>\\t<0|1>) and exit")
+    parser.add_argument("--check-missing", action="store_true", help="print uncached models (<name>\\t<mb>) for lyrics and exit")
     parser.add_argument("--model", default=WHISPER_MODEL, help="faster-whisper model name or Hugging Face repo ID")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto", help="compute device")
     parser.add_argument("--artist")
@@ -30,7 +31,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("lyrics", nargs="?", type=Path, help="Plain Lyrics text file")
     parser.add_argument("-o", "--output", type=Path, help="Synced .lrc to write")
     args = parser.parse_args(argv)
-    if not args.list_models:
+    if args.check_missing:
+        if args.lyrics is None:
+            parser.error("the following arguments are required: lyrics")
+    elif not args.list_models:
         missing = [flag for flag, val in (("--artist", args.artist), ("--title", args.title), ("--duration", args.duration), ("lyrics", args.lyrics), ("-o/--output", args.output)) if val is None]
         if missing:
             parser.error(f"the following arguments are required: {', '.join(missing)}")
@@ -51,6 +55,16 @@ def run(args: argparse.Namespace) -> None:
         lines = clean_lines(args.lyrics.read_text(encoding="utf-8"))
     except OSError as error:
         raise Failure(f"Cannot read the Plain Lyrics file: {error}") from error
+    if args.check_missing:
+        if not lines:
+            return
+        try:
+            device = resolve_device(args.device)
+        except AlignmentError as error:
+            raise Failure(str(error)) from error
+        for name, size_mb in missing_models(detect_language(lines), model_name=args.model, device=device):
+            stage(f"{name}\t{size_mb}")
+        return
     if not lines:
         raise Failure("The Plain Lyrics have no lines to align")
     try:
@@ -58,9 +72,9 @@ def run(args: argparse.Namespace) -> None:
         stage("1/3 Finding the audio")
         audio = fetch_official_audio(args.artist, args.title, args.duration)
         stage("2/3 Separating vocals")
-        vocals = separate_vocals(audio.audio_path, device=device)
+        vocals = separate_vocals(audio.audio_path, device=device, on_stage=stage)
         stage("3/3 Aligning lyrics")
-        timed = align_lines(vocals, lines, detect_language(lines), model_name=args.model, device=device)
+        timed = align_lines(vocals, lines, detect_language(lines), model_name=args.model, device=device, on_stage=stage)
     except (YouTubeSourceError, AlignmentError) as error:
         raise Failure(str(error)) from error
     args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")

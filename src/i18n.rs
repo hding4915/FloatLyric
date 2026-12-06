@@ -79,6 +79,7 @@ strings! {
     MovedSkipped => "（同名檔案留在舊資料夾）", " (same-named files stay in the old folder)";
     CreateFailed => "無法建立 {} 的歌詞檔：{}", "Creating the lyrics file for {} failed: {}";
     GenerateFailed => "{} 的時間軸產生失敗：{}", "Generating lyrics for {} failed: {}";
+    AskDownloadModels => "這首歌需要下載以下尚未快取的 AI 模型（合計約 {}）：\n\n{}\n\n要立即下載並產生時間軸嗎？", "This track requires downloading the following uncached AI models (~{} total):\n\n{}\n\nDownload now and generate lyrics?";
     AskSaveEdits => "「{}」的歌詞有未儲存的修改，要儲存嗎？", "Save your edits to the lyrics of {}?";
     // Settings Window
     Title => "FloatLyric 設定", "FloatLyric Settings";
@@ -118,7 +119,8 @@ strings! {
     Choose => "選擇…", "Choose…";
     Clear => "清除", "Clear";
     NotSet => "未設定", "Not set";
-    ExtractorModel => "模型", "Model";
+    ExtractorModel => "Whisper 模型", "Whisper model";
+    ExtractorModelHint => "用於非英文對齊；英文與人聲分離／語言對齊模型會自動選用", "Used for non-English alignment; vocal & language models are chosen automatically";
     ExtractorDevice => "裝置", "Device";
     DeviceAuto => "自動（CUDA 優先）", "Auto (CUDA if available)";
     DeviceCuda => "CUDA（GPU）", "CUDA (GPU)";

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,28 @@ CTC_MODELS: dict[str, str] = {
     "zh": "jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn",
     "ja": "jonatasgrosman/wav2vec2-large-xlsr-53-japanese",
 }
+
+CTC_MODEL_LABELS: dict[str, str] = {
+    "en": "English alignment model (HuBERT-large)",
+    "zh": "Chinese alignment model (Wav2Vec2)",
+    "ja": "Japanese alignment model (Wav2Vec2)",
+}
+
+CTC_MODEL_SIZES_MB: dict[str, int] = {
+    "en": 1260,
+    "zh": 1270,
+    "ja": 1270,
+}
+
+
+def is_ctc_cached(language: str) -> bool:
+    """True when the Hugging Face CTC weights for `language` are already in the local cache."""
+    model_id = CTC_MODELS.get(language)
+    if model_id is None:
+        return True
+    from huggingface_hub import try_to_load_from_cache
+
+    return any(isinstance(try_to_load_from_cache(model_id, fname), str) for fname in ("model.safetensors", "pytorch_model.bin"))
 
 Timed = list[tuple[float, float, str]]
 
@@ -109,15 +132,26 @@ def encode_lines(
     return tokens, line_ranges
 
 
-def load_ctc(language: str, device: str = "cuda") -> tuple[Any, Any, dict[str, int] | None] | None:
+def load_ctc(
+    language: str,
+    device: str = "cuda",
+    *,
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple[Any, Any, dict[str, int] | None] | None:
     """Load (model, processor, zh_pinyin_map) for a Tier-1 language, or None if unsupported."""
     model_id = CTC_MODELS.get(language)
     if model_id is None:
         return None
+    downloading = on_stage is not None and not is_ctc_cached(language)
+    if downloading and on_stage is not None:
+        size_gb = CTC_MODEL_SIZES_MB[language] / 1000
+        on_stage(f"3/3 Downloading {CTC_MODEL_LABELS[language]} (~{size_gb:.1f} GB)...")
     from transformers import AutoModelForCTC, AutoProcessor
 
     processor = AutoProcessor.from_pretrained(model_id)
     model = AutoModelForCTC.from_pretrained(model_id).to(device).eval()
+    if downloading and on_stage is not None:
+        on_stage("3/3 Aligning lyrics")
     zh_py = build_zh_pinyin_map(processor.tokenizer.get_vocab()) if language == "zh" else None
     return model, processor, zh_py
 
@@ -161,13 +195,14 @@ def align_ctc(
     device: str = "cuda",
     *,
     bundle: tuple[Any, Any, dict[str, int] | None] | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> Timed:
     """Force-align lyric lines to separated vocals using global monotonic CTC Viterbi DP."""
     import soundfile as sf
     import torch
     import torchaudio.functional as F
 
-    loaded = bundle if bundle is not None else load_ctc(language, device=device)
+    loaded = bundle if bundle is not None else load_ctc(language, device=device, on_stage=on_stage)
     if loaded is None:
         raise ValueError(f"No CTC model configured for language {language!r}")
     model, processor, zh_py = loaded
