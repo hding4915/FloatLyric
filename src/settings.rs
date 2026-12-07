@@ -488,7 +488,7 @@ pub fn update(view: View) {
             return None;
         }
         let old = std::mem::replace(&mut ui.view, view);
-        ui.lang = Lang::resolve(ui.view.config.language);
+        ui.set_lang(Lang::resolve(ui.view.config.language));
         ui.on_view_change(&old)
     });
     run(later);
@@ -756,12 +756,24 @@ impl Ui {
         self.sync_editor(old.track.as_ref())
     }
 
+    /// Updates the UI language and refreshes the native window title bar when it changes.
+    fn set_lang(&mut self, lang: Lang) {
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang;
+        let title: Vec<u16> = lang.t(S::Title).encode_utf16().chain([0]).collect();
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr()));
+        }
+    }
+
     /// Changes a setting: shown at once, saved by the main loop.
     fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let mut c = self.view.config.clone();
         f(&mut c);
         self.view.config = c.clone();
-        self.lang = Lang::resolve(c.language);
+        self.set_lang(Lang::resolve(c.language));
         self.apply_theme();
         push(Input::Config(Box::new(c)));
         self.invalidate();
