@@ -9,6 +9,14 @@ A lightweight, native Windows floating lyrics bar for Spotify — built with Rus
 - **Multi-source lyrics**: Local `.lrc` folder → [LRCLIB](https://lrclib.net/) → optional NetEase Cloud Music fallback (opt-in, off by default), with automatic local caching.
 - **Built-in Settings Window**: Dark/light themes (or follow Windows), English / Traditional Chinese UI, built-in Help tab, and GitHub Releases update checker.
 
+## Screenshots
+
+| Locked (Dark) | Locked (Bright) | Unlocked (Move & Resize) |
+| :---: | :---: | :---: |
+| ![Lyric Bar locked on dark background](docs/screenshots/locked_dark_background.png) | ![Lyric Bar locked on bright background](docs/screenshots/locked_bright_background.png) | ![Lyric Bar unlocked with drag handles](docs/screenshots/unlock.png) |
+
+![FloatLyric Settings Window](docs/screenshots/setting_ui.png)
+
 ## Features
 
 - **Floating Lyric Bar**: Always-on-top translucent overlay; drag to reposition, drag side handles to resize width, scroll wheel to change font size when unlocked, and click-through when locked.

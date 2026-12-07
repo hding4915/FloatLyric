@@ -9,6 +9,14 @@
 - **多來源歌詞搜尋**：本機 `.lrc` 資料夾 → [LRCLIB](https://lrclib.net/) → 網易雲音樂（選用，預設關閉），自動快取到本機。
 - **內建設定視窗**：支援深色／淺色主題（或跟隨系統）、繁體中文／英文介面即時切換、內建「說明」分頁與 GitHub Releases 更新檢查。
 
+## 畫面預覽
+
+| 鎖定（深色背景） | 鎖定（淺色背景） | 解鎖（拖曳移動與調整寬度） |
+| :---: | :---: | :---: |
+| ![深色背景下的鎖定歌詞列](docs/screenshots/locked_dark_background.png) | ![淺色背景下的鎖定歌詞列](docs/screenshots/locked_bright_background.png) | ![解鎖狀態的歌詞列與拖曳控制點](docs/screenshots/unlock.png) |
+
+![FloatLyric 設定視窗](docs/screenshots/setting_ui.png)
+
 ## 功能特色
 
 - **桌面浮動歌詞列**：永遠置頂的半透明歌詞列；解鎖時可拖曳位置、拖曳左右邊緣調寬度、滾輪調整字級，鎖定後完全點擊穿透不干擾操作。
