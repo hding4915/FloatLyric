@@ -35,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, SetWindowTheme};
+use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, EM_SETSEL, SetWindowTheme};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -494,17 +494,29 @@ pub fn update(view: View) {
     run(later);
 }
 
-/// Tab pressed in one of the window's edit boxes moves the focus instead of typing a tab.
-pub fn redirect_tab(msg: &mut MSG) {
+/// Handles keys native Win32 EDIT controls don't do themselves: Tab moves focus, Ctrl+A selects all.
+/// Returns `true` when consumed (skipping `TranslateMessage`/`DispatchMessageW` to avoid the EDIT beep).
+pub fn handle_edit_key(msg: &mut MSG) -> bool {
     const VK_TAB: usize = 0x09;
-    if msg.message != WM_KEYDOWN || msg.wParam.0 != VK_TAB {
-        return;
+    const VK_A: usize = 0x41;
+    if msg.message != WM_KEYDOWN {
+        return false;
     }
-    if let Some(hwnd) = UI.with_borrow(|ui| ui.as_ref().map(|u| u.hwnd))
-        && unsafe { IsChild(hwnd, msg.hwnd) }.as_bool()
-    {
+    let Some(hwnd) = UI.with_borrow(|ui| ui.as_ref().map(|u| u.hwnd)) else {
+        return false;
+    };
+    if !unsafe { IsChild(hwnd, msg.hwnd) }.as_bool() {
+        return false;
+    }
+    if msg.wParam.0 == VK_TAB {
         msg.hwnd = hwnd;
+        return false;
     }
+    if msg.wParam.0 == VK_A && unsafe { GetKeyState(0x11) } < 0 && unsafe { GetKeyState(0x12) } >= 0 {
+        unsafe { SendMessageW(msg.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+        return true;
+    }
+    false
 }
 
 fn push(input: Input) {

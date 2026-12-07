@@ -896,7 +896,9 @@ pub fn pump_messages() -> Vec<Input> {
     unsafe {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            crate::settings::redirect_tab(&mut msg);
+            if crate::settings::handle_edit_key(&mut msg) {
+                continue;
+            }
             let _ = TranslateMessage(&msg); // WM_CHAR (and IME input) for the Settings Window's edit boxes
             DispatchMessageW(&msg); // WM_HOTKEY is posted to the bar, so it reaches wndproc too
         }
