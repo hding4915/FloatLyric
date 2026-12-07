@@ -177,12 +177,19 @@ pub fn swap_exe(exe: &Path, new_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the `cmd.exe` `/C` argument that waits for exit, runs `winget upgrade`, and relaunches reliably.
+pub fn winget_upgrade_args(exe: &Path) -> String {
+    let exe_str = exe.to_string_lossy().replace('"', "").replace('%', "%%");
+    format!(
+        r#"/C "timeout /t 2 /nobreak >nul & winget upgrade --id {WINGET_ID} --exact && (if exist "%LOCALAPPDATA%\Microsoft\WinGet\Links\{ASSET_NAME}" (start "" "%LOCALAPPDATA%\Microsoft\WinGet\Links\{ASSET_NAME}") else (start "" "{exe_str}")) || (echo. & echo Winget upgrade did not complete. If a release was just published, Winget's index may take a few hours to a day to sync. & pause)""#
+    )
+}
+
 /// Opens a console window that waits briefly for FloatLyric to exit, runs `winget upgrade`, and relaunches on success.
-pub fn launch_winget_upgrade() -> Result<(), String> {
+pub fn launch_winget_upgrade(exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let cmd = format!(r#"/C "timeout /t 2 /nobreak >nul & winget upgrade --id {WINGET_ID} --exact && start "" floatlyric.exe || pause""#);
     std::process::Command::new("cmd")
-        .raw_arg(cmd)
+        .raw_arg(winget_upgrade_args(exe))
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -209,6 +216,16 @@ mod tests {
     fn detects_winget_package_path() {
         assert!(is_winget_install(Path::new(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\hding4915.FloatLyric_Microsoft.Winget.Source_8wekyb3d8bbwe\floatlyric.exe")));
         assert!(!is_winget_install(Path::new(r"C:\Tools\FloatLyric\floatlyric.exe")));
+    }
+
+    #[test]
+    fn winget_upgrade_args_include_id_fallback_path_and_sync_hint() {
+        let exe = Path::new(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\hding4915.FloatLyric\floatlyric.exe");
+        let args = winget_upgrade_args(exe);
+        assert!(args.contains(WINGET_ID));
+        assert!(args.contains(r"%LOCALAPPDATA%\Microsoft\WinGet\Links\floatlyric.exe"));
+        assert!(args.contains(&exe.to_string_lossy().to_string()));
+        assert!(args.contains("Winget's index"));
     }
 
     #[test]

@@ -28,15 +28,16 @@ enum UpdateMsg {
 }
 
 fn main() -> windows::core::Result<()> {
-    // One instance only: a second one would double the hotkeys, tray icon and gear.
+    // One instance only: a second one wakes the running instance's Settings Window instead of exiting silently.
     let single = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("FloatLyric.SingleInstance"))? };
     if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
+        bar::wake_existing_instance();
         return Ok(());
     }
     update::cleanup_old_exe();
-    let config = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
+    let (config, first_run) = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    let exit = run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config);
+    let exit = run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config, first_run);
     // Release the single-instance mutex before spawning the new executable so it doesn't exit immediately.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(single);
@@ -57,14 +58,15 @@ struct ConfigFile {
 }
 
 impl ConfigFile {
-    fn open(path: PathBuf) -> Self {
+    fn open(path: PathBuf) -> (Self, bool) {
         let mut file = Self { path, config: Config::default(), modified: None, writable: true };
-        if file.path.exists() {
-            file.reload();
-        } else {
+        let first_run = !file.path.exists();
+        if first_run {
             file.save(); // a file to edit, with every key at its default
+        } else {
+            file.reload();
         }
-        file
+        (file, first_run)
     }
 
     fn modified(&self) -> Option<SystemTime> {
@@ -299,7 +301,7 @@ fn lyrics_folder(config: &Config) -> LyricsFolder {
 }
 
 /// `sources`: the online LyricSources in lookup order.
-fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile) -> Exit {
+fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile, first_run: bool) -> Exit {
     let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
     // Where the current lyrics came from, for the Settings Window ("Local", "LRCLIB", "NetEase").
@@ -340,6 +342,9 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
     let mut recording = false; // the Settings Window is recording a hotkey: ours stay unregistered
     let mut hotkey_problem: Option<(usize, HotkeyProblem)> = None;
     let mut last_tick: Option<Instant> = None;
+    if first_run {
+        settings::open_tab(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache, &update_status), settings::TAB_HELP);
+    }
     loop {
         let lang = Lang::resolve(config.config.language);
         let tick = last_tick.is_none_or(|t| t.elapsed() >= Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
@@ -492,7 +497,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                         match std::env::current_exe() {
                             Ok(exe) if update::is_winget_install(&exe) => {
                                 if bar::ask(&lang.f(S::AskWingetUpgrade, &[&update::WINGET_ID])) {
-                                    match update::launch_winget_upgrade() {
+                                    match update::launch_winget_upgrade(&exe) {
                                         Ok(()) => return Exit::Quit,
                                         Err(e) => bar::report_error(&e),
                                     }

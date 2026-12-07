@@ -16,6 +16,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Verify tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $match) {
+            Write-Error "Could not find package version in Cargo.toml"
+            exit 1
+          }
+          $expectedTag = "v$($match.Matches[0].Groups[1].Value)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            Write-Error "Tag '$($env:GITHUB_REF_NAME)' does not match Cargo.toml version '$expectedTag'"
+            exit 1
+          }
+      - name: Test
+        run: cargo test
       - name: Build release executable
         run: cargo build --release
       - name: Publish GitHub Release

@@ -44,7 +44,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HTCAPTION, SetWindowLongPtrW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, SetWindowLongPtrW,
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_MOUSEWHEEL, WM_NCHITTEST, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
     SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ShowWindow,
     SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -189,7 +189,26 @@ const HOTKEY_TAP_SYNC: i32 = 6;
 const HOTKEY_TAP_NEXT: i32 = 7;
 const HOTKEY_TAP_UNDO: i32 = 8;
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_WAKE: u32 = WM_APP + 2;
 const TRAY_ID: u32 = 1;
+const BAR_CLASS: PCWSTR = w!("FloatLyricBar");
+
+/// Asks an already-running FloatLyric instance to open its Settings Window.
+pub fn wake_existing_instance() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(BAR_CLASS, None)
+            && !hwnd.is_invalid()
+        {
+            // Grant foreground rights to the running instance so SetForegroundWindow succeeds.
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+            let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 thread_local! {
     static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
@@ -207,7 +226,7 @@ impl LyricBar {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let instance = GetModuleHandleW(None)?;
-            let class = w!("FloatLyricBar");
+            let class = BAR_CLASS;
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, ..Default::default() });
             // WS_EX_TRANSPARENT: starts Locked (clicks pass through).
             let hwnd = CreateWindowExW(
@@ -944,6 +963,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
                 push(Input::OpenMenu);
             }
+            LRESULT(0)
+        }
+        WM_WAKE => {
+            push(Input::OpenSettings);
             LRESULT(0)
         }
         WM_HOTKEY => {

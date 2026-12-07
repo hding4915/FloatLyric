@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
     GetClientRect, GetCursorPos, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsChild, IsIconic, LoadCursorW, MF_CHECKED, MF_STRING, MSG, RegisterClassW, SPI_GETWORKAREA,
     SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    SystemParametersInfoW, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WNDCLASSW, WS_CAPTION,
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
 };
@@ -55,6 +55,12 @@ const H: f32 = 560.0;
 const NAV_W: f32 = 176.0;
 const X0: f32 = NAV_W + 22.0;
 const X1: f32 = W - 22.0;
+const SCROLL_TOP: f32 = 8.0;
+const SCROLL_BOTTOM: f32 = H - 8.0;
+const SCROLL_MIN_THUMB: f32 = 32.0;
+const SCROLL_HIT_LEFT: f32 = W - 14.0;
+const SCROLL_DRAW_LEFT: f32 = W - 10.0;
+const SCROLL_DRAW_RIGHT: f32 = W - 4.0;
 const LIST_ROW: f32 = 26.0;
 const LIST_H: f32 = 270.0;
 const EDITOR_H: f32 = 300.0;
@@ -118,8 +124,10 @@ const TABS: [(S, &str); 6] = [
     (S::TabHotkeys, "\u{2328}"),
     (S::TabHelp, "?"),
 ];
+pub const TAB_GENERAL: usize = 0;
 const EDIT_LYRICS: usize = 1;
 const TIMING: usize = 2;
+pub const TAB_HELP: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Id {
@@ -161,6 +169,12 @@ enum Ch {
 enum Sl {
     FontSize,
     Opacity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+    Slider(Sl),
+    Scrollbar { offset: f32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,7 +222,6 @@ enum St {
     MonoHi,
     Warn,
     Hi,
-    WrapBody,
     WrapDim,
 }
 
@@ -231,7 +244,7 @@ enum Draw {
     Slider(f32),
     Chip(String, bool),
     Swatch([f32; 3]),
-    Nav(String, String, bool),
+    Nav(String, String, bool, bool),
     Selected,
     Progress(f32),
     Edit,
@@ -344,7 +357,6 @@ struct Fonts {
     big: IDWriteTextFormat,
     small: IDWriteTextFormat,
     mono: IDWriteTextFormat,
-    wrap_body: IDWriteTextFormat,
     wrap_dim: IDWriteTextFormat,
 }
 
@@ -378,8 +390,7 @@ impl Fonts {
             big: format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0)?,
             small: format(dwrite, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
             mono: format(dwrite, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 12.5)?,
-            wrap_body: wrapped_format(dwrite, ui, 13.5)?,
-            wrap_dim: wrapped_format(dwrite, ui, 12.5)?,
+            wrap_dim: wrapped_format(dwrite, ui, 13.5)?,
         })
     }
 
@@ -391,7 +402,6 @@ impl Fonts {
             St::Big => &self.big,
             St::Small | St::Dim | St::Warn => &self.small,
             St::Mono | St::MonoHi => &self.mono,
-            St::WrapBody => &self.wrap_body,
             St::WrapDim => &self.wrap_dim,
         }
     }
@@ -408,7 +418,7 @@ struct Ui {
     tab: usize,
     scroll: f32,
     focus: Option<Id>,
-    dragging: Option<Sl>,
+    dragging: Option<Drag>,
     recording: Option<usize>,
     edits: [HWND; 3],
     edit_rects: [Option<RECT>; 3],
@@ -434,8 +444,13 @@ thread_local! {
     static EDIT_COLOURS: std::cell::Cell<(COLORREF, COLORREF, HBRUSH)> = const { std::cell::Cell::new((COLORREF(0), COLORREF(0), HBRUSH(std::ptr::null_mut()))) };
 }
 
-/// Opens the Settings Window, or brings the open one to the front.
+/// Opens the Settings Window on the General tab, or brings the open one to the front.
 pub fn open(view: View) {
+    open_tab(view, TAB_GENERAL);
+}
+
+/// Opens the Settings Window on `tab`, or brings the open one to the front.
+pub fn open_tab(view: View, tab: usize) {
     let existing = UI.with_borrow(|ui| ui.as_ref().map(|u| u.hwnd));
     if let Some(hwnd) = existing {
         unsafe {
@@ -446,7 +461,7 @@ pub fn open(view: View) {
         }
         return;
     }
-    match Ui::new(view) {
+    match Ui::new(view, tab.min(TABS.len() - 1)) {
         Ok(ui) => {
             let hwnd = ui.hwnd;
             UI.set(Some(ui));
@@ -497,7 +512,7 @@ fn push(input: Input) {
 }
 
 impl Ui {
-    fn new(view: View) -> Result<Self> {
+    fn new(view: View, tab: usize) -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = w!("FloatLyricSettings");
@@ -551,9 +566,9 @@ impl Ui {
                 view,
                 lang,
                 dark: true,
-                tab: 0,
+                tab,
                 scroll: 0.0,
-                focus: Some(Id::Tab(0)),
+                focus: Some(Id::Tab(tab)),
                 dragging: None,
                 recording: None,
                 edits: [editor, seconds, colour],
@@ -764,9 +779,11 @@ impl Ui {
 
     fn layout(&self) -> Vec<Item> {
         let mut l = L { ui: self, items: Vec::new(), y: 16.0 - self.scroll, first: true };
+        let has_update = matches!(self.view.update_status, UpdateStatus::Available(_) | UpdateStatus::Updated(_));
         for (i, (s, icon)) in TABS.iter().enumerate() {
             let top = 8.0 + i as f32 * 40.0;
-            l.items.push(Item { rect: rect(8.0, top, NAV_W - 8.0, top + 36.0), id: Some(Id::Tab(i)), draw: Draw::Nav(icon.to_string(), self.t(*s).into(), i == self.tab) });
+            let badge = has_update && matches!(i, TAB_GENERAL | TAB_HELP);
+            l.items.push(Item { rect: rect(8.0, top, NAV_W - 8.0, top + 36.0), id: Some(Id::Tab(i)), draw: Draw::Nav(icon.to_string(), self.t(*s).into(), i == self.tab, badge) });
         }
         l.heading(self.t(TABS[self.tab].0));
         match self.tab {
@@ -781,7 +798,11 @@ impl Ui {
     }
 
     fn content_height(&self) -> f32 {
-        self.layout().iter().map(|i| i.rect.bottom).fold(0.0, f32::max) + self.scroll + 22.0
+        self.content_height_from(&self.layout())
+    }
+
+    fn content_height_from(&self, items: &[Item]) -> f32 {
+        items.iter().filter(|i| !matches!(i.draw, Draw::Nav(..))).map(|i| i.rect.bottom).fold(0.0, f32::max) + self.scroll + 22.0
     }
 
     // ---------- painting ----------
@@ -859,6 +880,14 @@ impl Ui {
             }
             if clipped {
                 t.PopAxisAlignedClip();
+            }
+            if let Some((top, bottom)) = scrollbar_metrics(self.content_height_from(items), H, self.scroll) {
+                let mut c = if matches!(self.dragging, Some(Drag::Scrollbar { .. })) { p.hi } else { p.dim };
+                if !matches!(self.dragging, Some(Drag::Scrollbar { .. })) {
+                    c[3] = if self.dark { 0.45 } else { 0.5 };
+                }
+                let thumb = D2D1_ROUNDED_RECT { rect: rect(SCROLL_DRAW_LEFT, top, SCROLL_DRAW_RIGHT, bottom), radiusX: 3.0, radiusY: 3.0 };
+                t.FillRoundedRectangle(&thumb, &brush(c)?);
             }
             t.EndDraw(None, None)
         }
@@ -939,7 +968,7 @@ impl Ui {
                     t.FillRoundedRectangle(&rounded(3.0), &brush([*cr, *cg, *cb, 1.0])?);
                     t.DrawRoundedRectangle(&rounded(3.0), &brush(p.dim)?, 1.0, None);
                 }
-                Draw::Nav(icon, s, selected) => {
+                Draw::Nav(icon, s, selected, badge) => {
                     if *selected {
                         t.FillRoundedRectangle(&rounded(6.0), &brush(p.selected)?);
                         let bar = D2D1_ROUNDED_RECT { rect: rect(r.left, r.top + 9.0, r.left + 3.0, r.bottom - 9.0), radiusX: 1.5, radiusY: 1.5 };
@@ -947,7 +976,12 @@ impl Ui {
                     }
                     let fg = brush(p.fg)?;
                     self.text_in(icon, St::Body, Align::Center, rect(r.left + 8.0, r.top, r.left + 30.0, r.bottom), &fg)?;
-                    self.text_in(s, if *selected { St::Bold } else { St::Body }, Align::Left, rect(r.left + 38.0, r.top, r.right, r.bottom), &fg)?;
+                    let text_right = if *badge { r.right - 22.0 } else { r.right };
+                    self.text_in(s, if *selected { St::Bold } else { St::Body }, Align::Left, rect(r.left + 38.0, r.top, text_right, r.bottom), &fg)?;
+                    if *badge {
+                        let cy = (r.top + r.bottom) / 2.0;
+                        t.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: r.right - 12.0, y: cy }, radiusX: 3.5, radiusY: 3.5 }, &brush(p.hi)?);
+                    }
                 }
                 Draw::Progress(frac) => {
                     let bar = |right: f32| D2D1_ROUNDED_RECT { rect: rect(r.left, r.top, right, r.bottom), radiusX: 2.0, radiusY: 2.0 };
@@ -992,6 +1026,22 @@ impl Ui {
     }
 
     fn mouse_down(&mut self, x: f32, y: f32, double: bool) -> Option<Later> {
+        if x >= SCROLL_HIT_LEFT && (SCROLL_TOP..=SCROLL_BOTTOM).contains(&y) {
+            let content_h = self.content_height();
+            if let Some((top, bottom)) = scrollbar_metrics(content_h, H, self.scroll) {
+                let offset = if (top..=bottom).contains(&y) {
+                    y - top
+                } else {
+                    let half = (bottom - top) / 2.0;
+                    self.scroll = scroll_from_thumb_top(content_h, H, y - half);
+                    scrollbar_metrics(content_h, H, self.scroll).map_or(half, |(new_top, new_bot)| (y - new_top).clamp(0.0, new_bot - new_top))
+                };
+                self.dragging = Some(Drag::Scrollbar { offset });
+                unsafe { SetCapture(self.hwnd) };
+                self.invalidate();
+                return None;
+            }
+        }
         let (id, r) = self.hit(x, y)?;
         if !matches!(id, Id::Edit(_)) {
             unsafe {
@@ -1002,7 +1052,7 @@ impl Ui {
         self.invalidate();
         match id {
             Id::Slider(s) => {
-                self.dragging = Some(s);
+                self.dragging = Some(Drag::Slider(s));
                 unsafe { SetCapture(self.hwnd) };
                 self.slide(s, (x - r.left) / (r.right - r.left));
                 None
@@ -1679,16 +1729,19 @@ impl L<'_> {
     }
 
     fn help(&mut self) {
-        for (title, body) in [
-            (S::HelpBarTitle, S::HelpBarBody),
-            (S::HelpSourcesTitle, S::HelpSourcesBody),
-            (S::HelpEditingTitle, S::HelpEditingBody),
-            (S::HelpExtractorTitle, S::HelpExtractorBody),
-            (S::HelpHotkeysTitle, S::HelpHotkeysBody),
-        ] {
-            self.group_title(self.t(title));
-            self.group(|l| l.para(None, l.t(body), St::WrapBody));
-        }
+        self.group_title(self.t(S::HelpQuickStartTitle));
+        self.group(|l| {
+            l.para(Some(l.t(S::HelpAutoShowTitle)), l.t(S::HelpAutoShowBody), St::WrapDim);
+            l.para(Some(l.t(S::HelpMoveResizeTitle)), l.t(S::HelpMoveResizeBody), St::WrapDim);
+            l.para(Some(l.t(S::HelpSettingsHotkeysTitle)), l.t(S::HelpSettingsHotkeysBody), St::WrapDim);
+        });
+        self.group_title(self.t(S::HelpToolsTitle));
+        self.group(|l| {
+            l.para(Some(l.t(S::HelpSourcesTitle)), l.t(S::HelpSourcesBody), St::WrapDim);
+            l.para(Some(l.t(S::HelpEditingTitle)), l.t(S::HelpEditingBody), St::WrapDim);
+            l.para(Some(l.t(S::HelpTapSyncTitle)), l.t(S::HelpTapSyncBody), St::WrapDim);
+            l.para(Some(l.t(S::HelpExtractorTitle)), l.t(S::HelpExtractorBody), St::WrapDim);
+        });
         self.group_title(self.t(S::HelpFaqTitle));
         self.group(|l| {
             l.para(Some(l.t(S::HelpFaqMpoQ)), l.t(S::HelpFaqMpoA), St::WrapDim);
@@ -2001,17 +2054,33 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 (0, ui.mouse_down(x, y, msg == WM_LBUTTONDBLCLK))
             }
             WM_MOUSEMOVE => {
-                if let Some(s) = ui.dragging {
-                    let (x, _) = ui.point(lparam);
-                    if let Some(r) = ui.layout().into_iter().find(|i| i.id == Some(Id::Slider(s))).map(|i| i.rect) {
-                        ui.slide(s, (x - r.left) / (r.right - r.left));
+                match ui.dragging {
+                    Some(Drag::Slider(s)) => {
+                        let (x, _) = ui.point(lparam);
+                        if let Some(r) = ui.layout().into_iter().find(|i| i.id == Some(Id::Slider(s))).map(|i| i.rect) {
+                            ui.slide(s, (x - r.left) / (r.right - r.left));
+                        }
                     }
+                    Some(Drag::Scrollbar { offset }) => {
+                        let (_, y) = ui.point(lparam);
+                        let content_h = ui.content_height();
+                        ui.scroll = scroll_from_thumb_top(content_h, H, y - offset);
+                        ui.invalidate();
+                    }
+                    None => {}
                 }
                 (0, None)
             }
             WM_LBUTTONUP => {
                 if ui.dragging.take().is_some() {
                     let _ = unsafe { ReleaseCapture() };
+                    ui.invalidate();
+                }
+                (0, None)
+            }
+            WM_CAPTURECHANGED => {
+                if ui.dragging.take().is_some() {
+                    ui.invalidate();
                 }
                 (0, None)
             }
@@ -2059,5 +2128,67 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(result)
         }
         None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// `(max_scroll, thumb_h, travel)` for the vertical scrollbar, or `None` when content fits.
+fn scrollbar_geometry(content_h: f32, viewport_h: f32) -> Option<(f32, f32, f32)> {
+    let max_scroll = content_h - viewport_h;
+    if max_scroll <= 1.0 {
+        return None;
+    }
+    let track = SCROLL_BOTTOM - SCROLL_TOP;
+    let thumb_h = (track * (viewport_h / content_h)).clamp(SCROLL_MIN_THUMB, track);
+    let travel = (track - thumb_h).max(0.0);
+    Some((max_scroll, thumb_h, travel))
+}
+
+/// Vertical scrollbar thumb `(top, bottom)` in DIPs, or `None` when the content fits in the viewport.
+fn scrollbar_metrics(content_h: f32, viewport_h: f32, scroll: f32) -> Option<(f32, f32)> {
+    let (max_scroll, thumb_h, travel) = scrollbar_geometry(content_h, viewport_h)?;
+    let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+    let top = SCROLL_TOP + frac * travel;
+    Some((top, top + thumb_h))
+}
+
+/// Converts a dragged scrollbar thumb `top` (in DIPs) back into a clamped scroll offset.
+fn scroll_from_thumb_top(content_h: f32, viewport_h: f32, thumb_top: f32) -> f32 {
+    let Some((max_scroll, _, travel)) = scrollbar_geometry(content_h, viewport_h) else {
+        return 0.0;
+    };
+    if travel <= 0.0 {
+        return 0.0;
+    }
+    let frac = ((thumb_top - SCROLL_TOP) / travel).clamp(0.0, 1.0);
+    frac * max_scroll
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_hidden_when_content_fits() {
+        assert_eq!(scrollbar_metrics(400.0, H, 0.0), None);
+        assert_eq!(scrollbar_metrics(H, H, 0.0), None);
+    }
+
+    #[test]
+    fn scrollbar_thumb_tracks_scroll_and_round_trips() {
+        let content_h = 1120.0;
+        let (top0, bot0) = scrollbar_metrics(content_h, H, 0.0).unwrap();
+        assert_eq!(top0, SCROLL_TOP);
+        assert!(bot0 > top0 + SCROLL_MIN_THUMB);
+
+        let max_scroll = content_h - H;
+        let (top_end, bot_end) = scrollbar_metrics(content_h, H, max_scroll).unwrap();
+        assert!((bot_end - SCROLL_BOTTOM).abs() < 0.01);
+        assert!(top_end > top0);
+
+        let mid = max_scroll * 0.4;
+        let (top_mid, _) = scrollbar_metrics(content_h, H, mid).unwrap();
+        assert!((scroll_from_thumb_top(content_h, H, top_mid) - mid).abs() < 0.01);
+        assert_eq!(scroll_from_thumb_top(content_h, H, -100.0), 0.0);
+        assert!((scroll_from_thumb_top(content_h, H, 9999.0) - max_scroll).abs() < 0.01);
     }
 }
