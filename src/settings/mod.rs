@@ -16,42 +16,58 @@ use crate::lrc::{self, Line, Lyrics};
 use crate::update::{self, Status as UpdateStatus};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
-    IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DeleteObject, EndPaint, HBRUSH, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    ScreenToClient, SetBkColor, SetTextColor, HDC,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DeleteObject,
+    EndPaint, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient,
+    SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, EM_SETSEL};
+use windows::Win32::UI::Controls::{
+    EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, EM_SETSEL,
+};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, GetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
-    GetClientRect, GetCursorPos, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsChild, IsIconic, LoadCursorW, MF_CHECKED, MF_STRING, MSG, RegisterClassW, SPI_GETWORKAREA,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WNDCLASSW, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VSCROLL,
+    AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
+    GetClientRect, GetCursorPos, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsChild,
+    IsIconic, LoadCursorW, MF_CHECKED, MF_STRING, MSG, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WNDCLASSW, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 mod controls;
+mod fonts;
 mod scrollbar;
 mod theme;
 mod view;
 
 use controls::{Align, B, Ch, Drag, Draw, Ed, Id, Item, Sl, St, Tg, contains, rect};
+use fonts::{Fonts, font_families};
 use scrollbar::{scroll_from_thumb_top, scrollbar_metrics};
 
 pub use view::{ExtractorModel, ExtractorModels, HOTKEY_LABELS, HotkeyProblem, View};
@@ -91,63 +107,6 @@ enum Later {
     PickExtractor,
     AskSave { track: Track, text: String, close: bool },
     Close,
-}
-
-struct Fonts {
-    body: IDWriteTextFormat,
-    bold: IDWriteTextFormat,
-    heading: IDWriteTextFormat,
-    big: IDWriteTextFormat,
-    small: IDWriteTextFormat,
-    mono: IDWriteTextFormat,
-    wrap_dim: IDWriteTextFormat,
-}
-
-fn format(dwrite: &IDWriteFactory, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<IDWriteTextFormat> {
-    unsafe {
-        let f = dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
-        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        let ellipsis = dwrite.CreateEllipsisTrimmingSign(&f)?;
-        f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &ellipsis)?;
-        Ok(f)
-    }
-}
-
-fn wrapped_format(dwrite: &IDWriteFactory, family: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
-    unsafe {
-        let f = dwrite.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
-        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-        f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-        Ok(f)
-    }
-}
-
-impl Fonts {
-    fn new(dwrite: &IDWriteFactory) -> Result<Self> {
-        let ui = w!("Segoe UI"); // DirectWrite's fallback picks a CJK font for Chinese text
-        Ok(Self {
-            body: format(dwrite, ui, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
-            bold: format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
-            heading: format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20.0)?,
-            big: format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0)?,
-            small: format(dwrite, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-            mono: format(dwrite, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 12.5)?,
-            wrap_dim: wrapped_format(dwrite, ui, 13.5)?,
-        })
-    }
-
-    fn of(&self, st: St) -> &IDWriteTextFormat {
-        match st {
-            St::Body | St::Hi => &self.body,
-            St::Bold => &self.bold,
-            St::Heading => &self.heading,
-            St::Big => &self.big,
-            St::Small | St::Dim | St::Warn => &self.small,
-            St::Mono | St::MonoHi => &self.mono,
-            St::WrapDim => &self.wrap_dim,
-        }
-    }
 }
 
 struct Ui {
@@ -490,26 +449,6 @@ impl Ui {
         self.apply_theme();
         push(Input::Config(Box::new(c)));
         self.invalidate();
-    }
-
-    fn measure(&self, s: &str, st: St) -> f32 {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&wide, self.fonts.of(st), f32::MAX, f32::MAX) else { return 0.0 };
-            let mut m = DWRITE_TEXT_METRICS::default();
-            let _ = layout.GetMetrics(&mut m);
-            m.width
-        }
-    }
-
-    fn measure_wrapped(&self, s: &str, st: St, max_w: f32) -> f32 {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&wide, self.fonts.of(st), max_w, f32::MAX) else { return 0.0 };
-            let mut m = DWRITE_TEXT_METRICS::default();
-            let _ = layout.GetMetrics(&mut m);
-            m.height.ceil()
-        }
     }
 
     // ---------- layout ----------
@@ -1176,32 +1115,6 @@ fn synced_lines(lyrics: &Option<Lyrics>) -> Option<(&[Line], i64)> {
 
 fn mm_ss(ms: i64) -> String {
     format!("{}:{:02}", ms / 60_000, ms / 1000 % 60)
-}
-
-/// Installed font families, by their English name (else their first), sorted.
-fn font_families(dwrite: &IDWriteFactory) -> Vec<String> {
-    let mut names = Vec::new();
-    unsafe {
-        let mut collection: Option<IDWriteFontCollection> = None;
-        if dwrite.GetSystemFontCollection(&mut collection, false).is_err() {
-            return names;
-        }
-        let Some(c) = collection else { return names };
-        for i in 0..c.GetFontFamilyCount() {
-            let Ok(strings) = c.GetFontFamily(i).and_then(|f| f.GetFamilyNames()) else { continue };
-            let (mut index, mut exists) = (0u32, windows::core::BOOL(0));
-            let _ = strings.FindLocaleName(w!("en-us"), &mut index, &mut exists);
-            let index = if exists.as_bool() { index } else { 0 };
-            let Ok(len) = strings.GetStringLength(index) else { continue };
-            let mut buf = vec![0u16; len as usize + 1];
-            if strings.GetString(index, &mut buf).is_ok() {
-                names.push(String::from_utf16_lossy(&buf[..len as usize]));
-            }
-        }
-    }
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
 }
 
 /// Builds one tab's items top to bottom.
