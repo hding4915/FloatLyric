@@ -6,7 +6,7 @@ use super::{UI, push};
 use crate::bar::{self, Input};
 use crate::core::Track;
 use crate::i18n::{Lang, S};
-use crate::lrc::{self};
+use crate::lrc;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetCursorPos, MF_CHECKED, MF_STRING,
