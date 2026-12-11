@@ -31,6 +31,10 @@ _Avoid_: source (that's where lyrics come from), media app
 Lyrics where every line has a start time. Can drive the Lyric Bar directly.
 _Avoid_: timed lyrics, LRC (LRC is one file format, not the concept)
 
+## Word Timing
+When each word of a line of Synced Lyrics starts, read from enhanced LRC's `<mm:ss.xx>` word tags. Optional: most Synced Lyrics only time whole lines. The words move with their line when the line's time changes.
+_Avoid_: karaoke timing, word-level LRC (enhanced LRC is one file format, not the concept)
+
 ## Offset
 A per-track shift applied to every line time of that track's Synced Lyrics, used when the whole timeline is early or late.
 

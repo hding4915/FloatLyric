@@ -772,7 +772,7 @@ mod tests {
 谁在山外等".into());
         assert_eq!(traditional(bar("风起时", "尘外客 · 鸣潮"), Some(&chinese)), bar("風起時", "塵外客 · 鳴潮"));
         // a kanji-only line of a Japanese song: the kana elsewhere in the lyrics keep it as is
-        let japanese = Lyrics::Synced { lines: vec![Line { time_ms: 0, text: "国境".into() }, Line { time_ms: 1, text: "雪国であった".into() }], offset_ms: 0 };
+        let japanese = Lyrics::Synced { lines: vec![Line::new(0, "国境"), Line::new(1, "雪国であった")], offset_ms: 0 };
         assert_eq!(traditional(bar("国境", "雪国 · 歌手"), Some(&japanese)), bar("国境", "雪国 · 歌手"));
     }
 
@@ -800,7 +800,7 @@ mod tests {
         );
         let mut progress = vec![];
         let found = extract(&exe, "small", ExtractorDevice::Cpu, &track(), "la la", &folder, |line| progress.push(line.to_string()));
-        assert_eq!(found, Ok(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "la la".into() }], offset_ms: 0 }));
+        assert_eq!(found, Ok(Lyrics::Synced { lines: vec![Line::new(1_000, "la la")], offset_ms: 0 }));
         assert_eq!(progress, ["1/2 Finding", "2/2 Aligning"], "stdout lines pass on as they come");
     }
 

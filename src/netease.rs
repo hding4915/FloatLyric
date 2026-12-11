@@ -197,8 +197,8 @@ mod tests {
             to_lyrics(text),
             Some(Lyrics::Synced {
                 lines: vec![
-                    Line { time_ms: 33_297, text: "垂眸见 故城尽焚".into() },
-                    Line { time_ms: 37_666, text: "Time: now".into() },
+                    Line::new(33_297, "垂眸见 故城尽焚"),
+                    Line::new(37_666, "Time: now"),
                 ],
                 offset_ms: 0,
             })
@@ -212,7 +212,7 @@ mod tests {
     fn opening_lyric_with_colon_is_kept() {
         assert_eq!(
             to_lyrics("[00:00.000] 作词:栗稚子\n[00:00.500] 编曲:X\n[00:01.000] 第一句"),
-            Some(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "第一句".into() }], offset_ms: 0 }),
+            Some(Lyrics::Synced { lines: vec![Line::new(1_000, "第一句")], offset_ms: 0 }),
             "credits with an ASCII colon and no spaces"
         );
         let text = "[00:01.000] 12:00 的鐘聲\n[00:05.000] Time: now";
@@ -220,8 +220,8 @@ mod tests {
             to_lyrics(text),
             Some(Lyrics::Synced {
                 lines: vec![
-                    Line { time_ms: 1_000, text: "12:00 的鐘聲".into() },
-                    Line { time_ms: 5_000, text: "Time: now".into() },
+                    Line::new(1_000, "12:00 的鐘聲"),
+                    Line::new(5_000, "Time: now"),
                 ],
                 offset_ms: 0,
             })
@@ -245,7 +245,7 @@ mod tests {
         assert!(extract_lyrics(LyricResponse { code: Some(-460), nolyric: None, uncollected: None, lrc: lyric() }).is_none());
         assert_eq!(
             extract_lyrics(LyricResponse { code: Some(200), nolyric: Some(false), uncollected: Some(false), lrc: lyric() }),
-            Some(Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "hello".into() }], offset_ms: 0 })
+            Some(Lyrics::Synced { lines: vec![Line::new(1_000, "hello")], offset_ms: 0 })
         );
     }
 
