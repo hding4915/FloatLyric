@@ -1,10 +1,44 @@
 //! LRC: `[mm:ss.xx]text` lines plus the `[offset:]` tag to and from Synced Lyrics; Plain Lyrics
-//! are kept as untimed text.
+//! are kept as untimed text. Enhanced LRC's `<mm:ss.xx>` word tags inside a line become its Word
+//! Timing.
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub time_ms: i64,
+    /// The line as shown, without word tags.
     pub text: String,
+    /// Word Timing from enhanced LRC; empty for a plain line. The words' texts joined are `text`.
+    pub words: Vec<Word>,
+}
+
+/// One timed piece of a line, from an enhanced LRC `<mm:ss.xx>` word tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    /// When the word starts, in ms after its line's `time_ms`, so whatever moves the line (a
+    /// range shift, Tap Sync, the Offset) moves its words with it.
+    pub delay_ms: i64,
+    /// The word with the spaces after it. Empty for a tag that only marks where the word before
+    /// it ends, such as the end time some files put after the last word.
+    pub text: String,
+}
+
+impl Line {
+    /// A line with no Word Timing.
+    pub fn new(time_ms: i64, text: impl Into<String>) -> Line {
+        Line {
+            time_ms,
+            text: text.into(),
+            words: vec![],
+        }
+    }
+
+    /// Which word is being sung at `position_ms` (on the line's clock, so with the Offset already
+    /// added, as for lines): the last one started; `None` before the first, or with no Word Timing.
+    pub fn sung_word(&self, position_ms: i64) -> Option<usize> {
+        self.words
+            .iter()
+            .rposition(|w| self.time_ms.saturating_add(w.delay_ms) <= position_ms)
+    }
 }
 
 /// What a lookup finds: Synced Lyrics, or Plain Lyrics kept for later (Estimated Timing, Tap Sync).
@@ -30,11 +64,26 @@ impl Lyrics {
         match self {
             Lyrics::Synced { lines, offset_ms } => {
                 let offset = if *offset_ms == 0 { String::new() } else { format!("[offset:{offset_ms:+}]\n") };
-                offset + &lines.iter().map(|l| format!("[{}]{}\n", format_time(l.time_ms), l.text)).collect::<String>()
+                offset + &lines.iter().map(|l| format!("[{}]{}\n", format_time(l.time_ms), body(l))).collect::<String>()
             }
             Lyrics::Plain(text) => text.clone(),
         }
     }
+}
+
+/// What follows a line's time tag in LRC: its text, or with Word Timing each word after its tag.
+fn body(line: &Line) -> String {
+    if line.words.is_empty() {
+        return line.text.clone();
+    }
+    let tag = |w: &Word| {
+        format!(
+            "<{}>{}",
+            format_time(line.time_ms.saturating_add(w.delay_ms)),
+            w.text
+        )
+    };
+    line.words.iter().map(tag).collect()
 }
 
 /// The `[offset:±ms]` tag's value; 0 when absent or unreadable.
@@ -79,17 +128,90 @@ pub fn parse(text: &str) -> Vec<Line> {
             times.push(t);
             rest = after;
         }
-        out.extend(times.into_iter().map(|time_ms| Line { time_ms, text: rest.trim().into() }));
+        let rest = rest.trim();
+        let Some(words) = parse_words(rest).filter(|_| !times.is_empty()) else {
+            out.extend(times.into_iter().map(|time_ms| Line::new(time_ms, rest)));
+            continue;
+        };
+        // Word tags hold times on the song's clock, written for one of the line's times: the last
+        // one at or before the first word (else the first). A repeat gets the same delays.
+        let first_word = words.iter().find_map(|(t, _)| *t);
+        let base = times
+            .iter()
+            .copied()
+            .filter(|&t| first_word.is_some_and(|w| t <= w))
+            .max();
+        let base = base.unwrap_or(times[0]);
+        let words: Vec<Word> = words
+            .into_iter()
+            .map(|(t, text)| Word {
+                delay_ms: t.map_or(0, |t| t.saturating_sub(base)),
+                text,
+            })
+            .collect();
+        let text: String = words.iter().map(|w| w.text.as_str()).collect();
+        let words = if text.is_empty() { vec![] } else { words }; // only tags: a blank line
+        out.extend(times.into_iter().map(|time_ms| Line {
+            time_ms,
+            text: text.clone(),
+            words: words.clone(),
+        }));
     }
     out.sort_by_key(|l| l.time_ms); // stable: same-time lines keep file order
     out
+}
+
+/// Splits a line's text at its `<mm:ss.xx>` word tags into (song time, text) pieces; text before
+/// the first tag gets no time (it starts with the line). The outer pieces come trimmed, so the
+/// texts joined are the line's text without tags. `None`, so the line stays plain text as before
+/// Word Timing existed, when there is no word tag, or one is broken (a `<` and a digit with no
+/// time after them) or goes back in time.
+fn parse_words(text: &str) -> Option<Vec<(Option<i64>, String)>> {
+    let mut words = vec![(None, String::new())];
+    let (mut rest, mut last) = (text, i64::MIN);
+    while let Some(i) = rest.find('<') {
+        let (before, tag) = (&rest[..i], &rest[i + 1..]);
+        words.last_mut()?.1.push_str(before);
+        if !tag.starts_with(|c: char| c.is_ascii_digit()) {
+            words.last_mut()?.1.push('<'); // just a `<` in the lyrics
+            rest = tag;
+            continue;
+        }
+        let (time, after) = tag.split_once('>')?;
+        last = parse_time(time).filter(|&t| t >= last)?;
+        words.push((Some(last), String::new()));
+        rest = after;
+    }
+    words.last_mut()?.1.push_str(rest);
+    if words.len() == 1 {
+        return None;
+    }
+    if words[0].1.is_empty() {
+        words.remove(0);
+    }
+    for (_, w) in words.iter_mut() {
+        w.drain(..w.len() - w.trim_start().len());
+        if !w.is_empty() {
+            break;
+        }
+    }
+    for (_, w) in words.iter_mut().rev() {
+        w.truncate(w.trim_end().len());
+        if !w.is_empty() {
+            break;
+        }
+    }
+    Some(words)
 }
 
 /// `mm:ss.xx` (fraction optional, any number of digits) to milliseconds.
 fn parse_time(tag: &str) -> Option<i64> {
     let (m, s) = tag.split_once(':')?;
     let secs: f64 = s.parse().ok()?;
-    Some(m.parse::<i64>().ok()? * 60_000 + (secs * 1000.0).round() as i64)
+    m.parse::<i64>()
+        .ok()?
+        .checked_mul(60_000)?
+        .checked_add((secs * 1000.0).round() as i64)
 }
 
 #[cfg(test)]
@@ -97,7 +219,7 @@ mod tests {
     use super::*;
 
     fn line(time_ms: i64, text: &str) -> Line {
-        Line { time_ms, text: text.into() }
+        Line::new(time_ms, text)
     }
 
     #[test]
@@ -155,9 +277,9 @@ mod write_tests {
     #[test]
     fn synced_lyrics_round_trip_through_lrc_text() {
         let synced = Lyrics::Synced { lines: vec![
-            Line { time_ms: 1_230, text: "Hello".into() },
-            Line { time_ms: 62_500, text: "世界".into() },
-            Line { time_ms: 600_000, text: "".into() },
+            Line::new(1_230, "Hello"),
+            Line::new(62_500, "世界"),
+            Line::new(600_000, ""),
         ], offset_ms: 0 };
         assert_eq!(synced.to_lrc(), "[00:01.23]Hello\n[01:02.50]世界\n[10:00.00]\n");
         assert_eq!(Lyrics::from_lrc(&synced.to_lrc()), Some(synced));
@@ -172,7 +294,7 @@ mod write_tests {
 
     #[test]
     fn offset_tag_round_trips_and_is_left_out_when_zero() {
-        let hello = || vec![Line { time_ms: 1_000, text: "Hello".into() }];
+        let hello = || vec![Line::new(1_000, "Hello")];
         let lyrics = Lyrics::from_lrc("[ar:Someone]\n[offset:+500]\n[00:01.00]Hello\n").unwrap();
         assert_eq!(lyrics, Lyrics::Synced { lines: hello(), offset_ms: 500 });
         assert_eq!(lyrics.to_lrc(), "[offset:+500]\n[00:01.00]Hello\n");
@@ -183,5 +305,246 @@ mod write_tests {
         let none = Lyrics::from_lrc("[00:01.00]Hello").unwrap();
         assert_eq!(none, Lyrics::Synced { lines: hello(), offset_ms: 0 });
         assert_eq!(none.to_lrc(), "[00:01.00]Hello\n");
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    fn word(delay_ms: i64, text: &str) -> Word {
+        Word {
+            delay_ms,
+            text: text.into(),
+        }
+    }
+
+    fn timed(time_ms: i64, words: Vec<Word>) -> Line {
+        Line {
+            time_ms,
+            text: words.iter().map(|w| w.text.as_str()).collect(),
+            words,
+        }
+    }
+
+    #[test]
+    fn plain_lines_and_lyrics_with_angle_brackets_are_read_as_before() {
+        let lrc = "[ar:Someone]\n[00:01.00]I <3 you\n[00:02.00]<Intro> a < b > c\n[00:03.00]a<b\n[00:04.00]x <-1:00> y\n";
+        assert_eq!(
+            parse(lrc),
+            vec![
+                Line::new(1_000, "I <3 you"),
+                Line::new(2_000, "<Intro> a < b > c"),
+                Line::new(3_000, "a<b"),
+                Line::new(4_000, "x <-1:00> y"),
+            ]
+        );
+        let plain = "[offset:+250]\n[00:01.00]I <3 you\n[00:02.50]世界\n[10:00.00]\n";
+        assert_eq!(
+            Lyrics::from_lrc(plain).unwrap().to_lrc(),
+            plain,
+            "written back byte for byte"
+        );
+    }
+
+    #[test]
+    fn word_tags_become_word_timing_and_leave_the_text() {
+        let lines = parse("[00:12.00]<00:12.00>Hello <00:12.50>big <00:13.20>world");
+        let words = vec![word(0, "Hello "), word(500, "big "), word(1_200, "world")];
+        assert_eq!(lines, vec![timed(12_000, words)]);
+        assert_eq!(lines[0].text, "Hello big world");
+    }
+
+    #[test]
+    fn a_trailing_tag_is_where_the_last_word_ends() {
+        let lines = parse("[00:12.00]<00:12.00>Hello <00:12.50>world <00:14.00>");
+        assert_eq!(
+            lines,
+            vec![timed(
+                12_000,
+                vec![word(0, "Hello "), word(500, "world"), word(2_000, "")]
+            )]
+        );
+        assert_eq!(lines[0].text, "Hello world");
+    }
+
+    #[test]
+    fn millisecond_fractions_and_text_before_the_first_tag() {
+        assert_eq!(
+            parse("[00:01.234]<00:01.234>a <00:01.567>b"),
+            vec![timed(1_234, vec![word(0, "a "), word(333, "b")])]
+        );
+        assert_eq!(
+            parse("[01:05.00]Oh <01:05.40>yeah"),
+            vec![timed(65_000, vec![word(0, "Oh "), word(400, "yeah")])],
+            "untagged words start with the line"
+        );
+        assert_eq!(
+            parse("[00:01.00]  <00:01.10>  Hello <00:01.60>world  "),
+            vec![timed(1_000, vec![word(100, "Hello "), word(600, "world")])],
+            "outer spaces are trimmed like a plain line's"
+        );
+    }
+
+    #[test]
+    fn a_line_with_several_times_repeats_its_words_at_each() {
+        let words = || vec![word(0, "La "), word(500, "la")];
+        let expected = vec![timed(1_000, words()), timed(21_000, words())];
+        assert_eq!(
+            parse("[00:01.00][00:21.00]<00:01.00>La <00:01.50>la"),
+            expected
+        );
+        assert_eq!(
+            parse("[00:01.00][00:21.00]<00:21.00>La <00:21.50>la"),
+            expected,
+            "tags written for the repeat"
+        );
+    }
+
+    #[test]
+    fn cjk_words_without_spaces() {
+        let lines = parse(
+            "[00:01.00]<00:01.00>夜<00:01.30>に<00:01.60>駆<00:01.90>け<00:02.20>る<00:02.80>",
+        );
+        let words = vec![
+            word(0, "夜"),
+            word(300, "に"),
+            word(600, "駆"),
+            word(900, "け"),
+            word(1_200, "る"),
+            word(1_800, ""),
+        ];
+        assert_eq!(lines, vec![timed(1_000, words)]);
+        assert_eq!(lines[0].text, "夜に駆ける");
+        assert_eq!(
+            parse("[00:05.00]<00:05.00>我<00:05.20>愛　<00:05.40>你")[0].text,
+            "我愛　你"
+        );
+    }
+
+    #[test]
+    fn a_file_can_mix_plain_and_enhanced_lines() {
+        let lrc = "[ti:Song]\n\n[00:09.00]<00:09.00>Second <00:09.50>line\n[00:01.00]First line\n[00:20.00]\n";
+        assert_eq!(
+            parse(lrc),
+            vec![
+                Line::new(1_000, "First line"),
+                timed(9_000, vec![word(0, "Second "), word(500, "line")]),
+                Line::new(20_000, ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_offset_moves_words_like_lines() {
+        let lyrics =
+            Lyrics::from_lrc("[offset:+500]\n[00:10.00]<00:10.00>a <00:11.00>b <00:12.00>\n")
+                .unwrap();
+        let Lyrics::Synced { lines, offset_ms } = lyrics else {
+            panic!("synced")
+        };
+        assert_eq!(offset_ms, 500);
+        // As for lines: the playback position plus the Offset, on the file's clock.
+        let sung = |playback_ms: i64| lines[0].sung_word(playback_ms + offset_ms);
+        assert_eq!(sung(9_400), None, "before the line");
+        assert_eq!(sung(9_500), Some(0), "the first word 500 ms sooner");
+        assert_eq!(sung(10_499), Some(0));
+        assert_eq!(sung(10_500), Some(1));
+        assert_eq!(sung(11_500), Some(2), "the end tag: the last word is over");
+        assert_eq!(Line::new(0, "plain").sung_word(5_000), None);
+
+        let late = |playback_ms: i64| lines[0].sung_word(playback_ms - 1_500);
+        assert_eq!(
+            (late(11_499), late(11_500), late(12_500)),
+            (None, Some(0), Some(1)),
+            "a negative Offset"
+        );
+    }
+
+    #[test]
+    fn moving_a_line_moves_its_words() {
+        let mut lines = parse("[00:10.00]<00:10.00>a <00:10.50>b");
+        lines[0].time_ms += 2_000; // as a range shift or Tap Sync does
+        let moved = Lyrics::Synced {
+            lines,
+            offset_ms: 0,
+        };
+        assert_eq!(moved.to_lrc(), "[00:12.00]<00:12.00>a <00:12.50>b\n");
+    }
+
+    #[test]
+    fn broken_word_tags_leave_the_line_plain() {
+        for text in [
+            "<00:01.00>Hello <00:1x.00>world",
+            "<00:01.00>Hello <00:01.50world",
+            "<00:01.00>Hello <00:02>world <00:05",
+            "<00:02.00>back <00:01.00>in time",
+            "<00:01.00>no <12>colon",
+            "<00:01.00>huge <99999999999999999999:00>minutes",
+            "<00:01.00>overflow <999999999999999:00>minutes",
+            "<00:01.00>a <3 b",
+            "<1:",
+            "<",
+        ] {
+            assert_eq!(
+                parse(&format!("[00:01.00]{text}")),
+                vec![Line::new(1_000, text)],
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse("<00:01.00>no line time"),
+            vec![],
+            "dropped, as a line with no time was before"
+        );
+    }
+
+    #[test]
+    fn empty_words() {
+        assert_eq!(
+            parse("[00:01.00]<00:01.00>Hello <00:01.50><00:02.00>world"),
+            vec![timed(
+                1_000,
+                vec![word(0, "Hello "), word(500, ""), word(1_000, "world")]
+            )],
+            "a pause between two words"
+        );
+        assert_eq!(
+            parse("[00:01.00]<00:01.00> <00:01.50>world"),
+            vec![timed(1_000, vec![word(0, ""), word(500, "world")])]
+        );
+        assert_eq!(
+            parse("[00:12.00]<00:12.00><00:13.00>"),
+            vec![Line::new(12_000, "")],
+            "only tags: a blank line"
+        );
+        assert_eq!(parse("[00:12.00]<00:12.00>  "), vec![Line::new(12_000, "")]);
+    }
+
+    #[test]
+    fn word_timing_round_trips_through_lrc_text() {
+        let lrc = "[offset:-200]\n[00:01.00]Plain\n[00:12.00]<00:12.00>Hello <00:12.50>world <00:14.00>\n[00:20.00]<00:20.00>夜<00:20.30>に\n";
+        let lyrics = Lyrics::from_lrc(lrc).unwrap();
+        assert_eq!(
+            lyrics.to_lrc(),
+            lrc.replace("world <", "world<"),
+            "the space before the end tag is trimmed"
+        );
+        assert_eq!(Lyrics::from_lrc(&lyrics.to_lrc()), Some(lyrics));
+        assert_eq!(
+            Lyrics::from_lrc("[00:05.00]Oh <00:05.40>yeah")
+                .unwrap()
+                .to_lrc(),
+            "[00:05.00]<00:05.00>Oh <00:05.40>yeah\n",
+            "untagged text gets the line's time"
+        );
+    }
+
+    #[test]
+    fn check_accepts_enhanced_lines() {
+        assert_eq!(
+            check("[00:01.00]<00:01.00>Hello <00:01.50>world <00:02.00>\n[00:03.00]plain"),
+            Ok(())
+        );
     }
 }

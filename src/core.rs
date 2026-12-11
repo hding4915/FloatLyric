@@ -218,7 +218,7 @@ pub fn shift_range(lines: &[Line], range: std::ops::RangeInclusive<usize>, delta
 fn estimated_timing(text: &str, duration_ms: i64) -> Vec<Line> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let n = lines.len() as i64;
-    lines.into_iter().zip(0..).map(|(l, i)| Line { time_ms: i * duration_ms / n, text: l.into() }).collect()
+    lines.into_iter().zip(0..).map(|(l, i)| Line::new(i * duration_ms / n, l)).collect()
 }
 
 #[derive(Default)]
@@ -478,9 +478,9 @@ mod tests {
     fn synced(title: &str, offset_ms: i64) -> Lyrics {
         Lyrics::Synced {
             lines: vec![
-                Line { time_ms: 1_000, text: format!("{title} one") },
-                Line { time_ms: 5_000, text: format!("{title} two") },
-                Line { time_ms: 9_000, text: format!("{title} three") },
+                Line::new(1_000, format!("{title} one")),
+                Line::new(5_000, format!("{title} two")),
+                Line::new(9_000, format!("{title} three")),
             ],
             offset_ms,
         }
@@ -655,7 +655,7 @@ four
     }
 
     fn one_line(text: &str) -> Lyrics {
-        Lyrics::Synced { lines: vec![Line { time_ms: 0, text: text.into() }], offset_ms: 0 }
+        Lyrics::Synced { lines: vec![Line::new(0, text)], offset_ms: 0 }
     }
 
     #[test]
@@ -765,9 +765,9 @@ four
         assert_eq!(core.handle(Event::TapNext(102_000)), vec![]);
         assert_eq!(core.handle(Event::TapNext(104_000)), vec![]);
         let retimed = vec![
-            Line { time_ms: 2_000, text: "Song one".into() },
-            Line { time_ms: 4_000, text: "Song two".into() },
-            Line { time_ms: 6_000, text: "Song three".into() },
+            Line::new(2_000, "Song one"),
+            Line::new(4_000, "Song two"),
+            Line::new(6_000, "Song three"),
         ];
         assert_eq!(core.handle(Event::TapNext(106_000)), vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced { lines: retimed, offset_ms: 0 })]);
         assert_eq!(shown(&core, 103_000).as_deref(), Some("Song one"), "back to normal, on the new timing");
@@ -778,10 +778,10 @@ four
     fn tapped_timing_replaces_an_old_offset() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
-        core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Synced { lines: vec![Line { time_ms: 0, text: "only".into() }], offset_ms: 3_000 })));
+        core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Synced { lines: vec![Line::new(0, "only")], offset_ms: 3_000 })));
         core.handle(Event::TapSync);
         let saved = core.handle(Event::TapNext(2_000));
-        assert_eq!(saved, vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced { lines: vec![Line { time_ms: 2_000, text: "only".into() }], offset_ms: 0 })]);
+        assert_eq!(saved, vec![Effect::SaveLyrics(track("Song"), Lyrics::Synced { lines: vec![Line::new(2_000, "only")], offset_ms: 0 })]);
         assert_eq!(shown(&core, 1_500).as_deref(), Some("[Song · Artist]"), "the old Offset no longer applies");
         assert_eq!(shown(&core, 2_000).as_deref(), Some("only"));
     }
@@ -843,7 +843,7 @@ four"));
         core.handle(Event::TapSync);
         core.handle(Event::TapNext(1_500));
         assert_eq!(core.handle(Event::TapUndo), vec![Effect::Seek(0)]);
-        let late = vec![Line { time_ms: 4_000, text: "late".into() }, Line { time_ms: 9_000, text: "later".into() }];
+        let late = vec![Line::new(4_000, "late"), Line::new(9_000, "later")];
         core.handle(Event::LyricsResolved(track("Song"), Some(Lyrics::Synced { lines: late, offset_ms: 0 })));
         core.handle(Event::TapSync);
         core.handle(Event::TapNext(4_200));
@@ -968,7 +968,7 @@ mod lookup_tests {
     }
 
     fn synced(text: &str) -> Lyrics {
-        Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: text.into() }], offset_ms: 0 }
+        Lyrics::Synced { lines: vec![Line::new(1_000, text)], offset_ms: 0 }
     }
 
     #[derive(Default)]
@@ -1134,7 +1134,7 @@ mod lookup_tests {
     }
 
     fn at(times: &[i64]) -> Vec<Line> {
-        times.iter().map(|&t| Line { time_ms: t, text: format!("{t}") }).collect()
+        times.iter().map(|&t| Line::new(t, format!("{t}"))).collect()
     }
 
     fn times(lines: &[Line]) -> Vec<i64> {
