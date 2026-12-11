@@ -48,9 +48,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
+mod controls;
 mod scrollbar;
 mod view;
 
+use controls::{Align, B, Ch, Drag, Draw, Ed, Id, Item, Sl, St, Tg, contains, rect};
 use scrollbar::{scroll_from_thumb_top, scrollbar_metrics};
 
 pub use view::{ExtractorModel, ExtractorModels, HOTKEY_LABELS, HotkeyProblem, View};
@@ -83,143 +85,6 @@ pub const TAB_GENERAL: usize = 0;
 const EDIT_LYRICS: usize = 1;
 const TIMING: usize = 2;
 pub const TAB_HELP: usize = 5;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Id {
-    Tab(usize),
-    Toggle(Tg),
-    Choice(Ch),
-    Slider(Sl),
-    Btn(B),
-    Hotkey(usize),
-    ClearHotkey(usize),
-    Line(usize),
-    Edit(Ed),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Tg {
-    ShowBar,
-    Locked,
-    HideWhenPaused,
-    AnyPlayer,
-    StartWithWindows,
-    Traditional,
-    NetEase,
-    TapUndoRewinds,
-    TapFromStart,
-    CheckUpdates,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Ch {
-    Theme,
-    Language,
-    Font,
-    MaxLines,
-    ExtractorModel,
-    ExtractorDevice,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Sl {
-    FontSize,
-    Opacity,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Drag {
-    Slider(Sl),
-    Scrollbar { offset: f32 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum B {
-    LyricsFolder,
-    Extractor,
-    ClearExtractor,
-    OpenConfig,
-    NextCandidate,
-    SearchWeb,
-    Generate,
-    Revert,
-    Save,
-    Offset(i64),
-    Shift(i64),
-    Apply,
-    Cancel,
-    StartTap,
-    Undo,
-    TapLine,
-    Leave,
-    ResetHotkeys,
-    CheckUpdates,
-    InstallUpdate,
-    RestartApp,
-    OpenGitHub,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Ed {
-    Editor,
-    Seconds,
-    Colour,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum St {
-    Body,
-    Bold,
-    Heading,
-    Big,
-    Small,
-    Dim,
-    Mono,
-    MonoHi,
-    Warn,
-    Hi,
-    WrapDim,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Align {
-    Left,
-    Center,
-    Right,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Draw {
-    Panel,
-    FieldBox,
-    Rule,
-    Text(String, St, Align),
-    Toggle(bool),
-    Button(String, bool, bool),
-    Field(String, bool),
-    Slider(f32),
-    Chip(String, bool),
-    Swatch([f32; 3]),
-    Nav(String, String, bool, bool),
-    Selected,
-    Progress(f32),
-    Edit,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Item {
-    rect: D2D_RECT_F,
-    id: Option<Id>,
-    draw: Draw,
-}
-
-fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: l, top: t, right: r, bottom: b }
-}
-
-fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
-}
 
 /// Things that pump messages; run with the window's state released.
 enum Later {
