@@ -147,6 +147,13 @@ def separate_vocals(audio: Path, device: str = "cuda", *, on_stage: Callable[[st
     return _separate_htdemucs(audio, device=device, on_stage=on_stage)
 
 
+def stem_duration(vocals: Path) -> float:
+    """Length in seconds of a separated stem (a WAV), which matches its source audio's."""
+    import soundfile
+
+    return float(soundfile.info(str(vocals)).duration)
+
+
 def _separate_bs_roformer(audio: Path, *, on_stage: Callable[[str], None] | None = None) -> Path:
     """BS-RoFormer vocals (+4 dB SDR over htdemucs), cached as vocals_bs.wav next to the audio."""
     vocals = audio.with_name("vocals_bs.wav")
