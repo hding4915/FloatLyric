@@ -15,7 +15,7 @@ use crate::i18n::{Lang, S};
 use crate::lrc::{self, Line, Lyrics};
 use crate::update::{self, Status as UpdateStatus};
 use std::cell::RefCell;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -32,43 +32,40 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DeleteObject,
-    EndPaint, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient,
-    SetBkColor, SetTextColor,
+    EndPaint, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     EM_GETMODIFY, EM_LIMITTEXT, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETMODIFY, EM_SETSEL,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
-    GetClientRect, GetCursorPos, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsChild,
-    IsIconic, LoadCursorW, MF_CHECKED, MF_STRING, MSG, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WNDCLASSW, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VSCROLL,
+    CS_DBLCLKS, CreateWindowExW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL,
+    ES_WANTRETURN, GetClientRect, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsChild,
+    IsIconic, LoadCursorW, MSG, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 mod controls;
 mod fonts;
+mod later;
 mod scrollbar;
 mod theme;
 mod view;
+mod wndproc;
 
 use controls::{Align, B, Ch, Drag, Draw, Ed, Id, Item, Sl, St, Tg, contains, rect};
 use fonts::{Fonts, font_families};
+use later::{Later, run};
 use scrollbar::{scroll_from_thumb_top, scrollbar_metrics};
+use wndproc::wndproc;
 
 pub use view::{ExtractorModel, ExtractorModels, HOTKEY_LABELS, HotkeyProblem, View};
 
@@ -100,14 +97,6 @@ pub const TAB_GENERAL: usize = 0;
 const EDIT_LYRICS: usize = 1;
 const TIMING: usize = 2;
 pub const TAB_HELP: usize = 5;
-
-/// Things that pump messages; run with the window's state released.
-enum Later {
-    Menu(Ch, Vec<(String, bool)>),
-    PickExtractor,
-    AskSave { track: Track, text: String, close: bool },
-    Close,
-}
 
 struct Ui {
     hwnd: HWND,
@@ -1629,156 +1618,5 @@ impl L<'_> {
         let reset = vec![self.button(self.t(S::HkReset), B::ResetHotkeys, false, true)];
         self.buttons(reset, true);
         self.y += 36.0;
-    }
-}
-
-/// Runs what had to wait until the window's state was released.
-fn run(later: Option<Later>) {
-    let Some(later) = later else { return };
-    let hwnd = UI.with_borrow(|ui| ui.as_ref().map(|u| u.hwnd));
-    let Some(hwnd) = hwnd else { return };
-    match later {
-        Later::Menu(ch, items) => {
-            let chosen = unsafe {
-                let Ok(menu) = CreatePopupMenu() else { return };
-                for (i, (s, checked)) in items.iter().enumerate() {
-                    let wide: Vec<u16> = s.encode_utf16().chain([0]).collect();
-                    let _ = AppendMenuW(menu, MF_STRING | if *checked { MF_CHECKED } else { Default::default() }, i + 1, PCWSTR(wide.as_ptr()));
-                }
-                let mut at = POINT::default();
-                let _ = GetCursorPos(&mut at);
-                let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, None, hwnd, None).0 as usize;
-                let _ = DestroyMenu(menu);
-                chosen
-            };
-            if chosen > 0 {
-                UI.with_borrow_mut(|ui| ui.as_mut().map(|u| u.chose(ch, chosen - 1)));
-            }
-        }
-        Later::PickExtractor => {
-            let start = UI.with_borrow(|ui| ui.as_ref().and_then(|u| u.view.config.lyric_extractor.clone()));
-            if let Some(path) = bar::pick_file(hwnd, start.as_deref()) {
-                UI.with_borrow_mut(|ui| ui.as_mut().map(|u| u.set(|c| c.lyric_extractor = Some(path))));
-            }
-        }
-        Later::AskSave { track, text, close } => {
-            let lang = UI.with_borrow(|ui| ui.as_ref().map(|u| u.lang)).unwrap_or(Lang::En);
-            if bar::ask(&lang.f(S::AskSaveEdits, &[&track.title])) {
-                match lrc::check(&text) {
-                    Ok(()) => push(Input::SaveLyrics(track, text)),
-                    Err((n, line)) => bar::tell(&lang.f(S::BadLine, &[&n, &line])),
-                }
-            }
-            if close {
-                run(Some(Later::Close));
-            }
-        }
-        Later::Close => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            drop(UI.take());
-        }
-    }
-}
-
-extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_CTLCOLOREDIT {
-        let (fg, bg, brush) = EDIT_COLOURS.get();
-        let hdc = HDC(wparam.0 as _);
-        unsafe {
-            SetTextColor(hdc, fg);
-            SetBkColor(hdc, bg);
-        }
-        return LRESULT(brush.0 as isize);
-    }
-    let handled = UI.with(|cell| {
-        let Ok(mut guard) = cell.try_borrow_mut() else { return None }; // re-entered from a call below
-        let ui = guard.as_mut().filter(|u| u.hwnd == hwnd)?;
-        let (result, later) = match msg {
-            WM_PAINT => {
-                ui.paint();
-                (0, None)
-            }
-            WM_ERASEBKGND => (1, None),
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                let (x, y) = ui.point(lparam);
-                (0, ui.mouse_down(x, y, msg == WM_LBUTTONDBLCLK))
-            }
-            WM_MOUSEMOVE => {
-                match ui.dragging {
-                    Some(Drag::Slider(s)) => {
-                        let (x, _) = ui.point(lparam);
-                        if let Some(r) = ui.layout().into_iter().find(|i| i.id == Some(Id::Slider(s))).map(|i| i.rect) {
-                            ui.slide(s, (x - r.left) / (r.right - r.left));
-                        }
-                    }
-                    Some(Drag::Scrollbar { offset }) => {
-                        let (_, y) = ui.point(lparam);
-                        let content_h = ui.content_height();
-                        ui.scroll = scroll_from_thumb_top(content_h, H, y - offset);
-                        ui.invalidate();
-                    }
-                    None => {}
-                }
-                (0, None)
-            }
-            WM_LBUTTONUP => {
-                if ui.dragging.take().is_some() {
-                    let _ = unsafe { ReleaseCapture() };
-                    ui.invalidate();
-                }
-                (0, None)
-            }
-            WM_CAPTURECHANGED => {
-                if ui.dragging.take().is_some() {
-                    ui.invalidate();
-                }
-                (0, None)
-            }
-            WM_MOUSEWHEEL => {
-                let mut p = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: (lparam.0 >> 16 & 0xFFFF) as i16 as i32 };
-                unsafe {
-                    let _ = ScreenToClient(hwnd, &mut p);
-                }
-                let s = ui.scale();
-                ui.wheel(p.x as f32 / s, p.y as f32 / s, (wparam.0 >> 16) as i16 as f32 / 120.0);
-                (0, None)
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN if ui.recording.is_some() || msg == WM_KEYDOWN => (0, ui.key(wparam.0 as u32)),
-            WM_CHAR if ui.recording.is_some() => (0, None),
-            WM_COMMAND => {
-                const EN_CHANGE: usize = 0x0300;
-                const EN_VSCROLL: usize = 0x0602;
-                let (id, code) = (wparam.0 & 0xFFFF, wparam.0 >> 16);
-                let e = [Ed::Editor, Ed::Seconds, Ed::Colour].get(id.wrapping_sub(1)).copied();
-                match (e, code) {
-                    (Some(e), EN_CHANGE) => ui.edited(e),
-                    (Some(Ed::Editor), EN_VSCROLL) => ui.invalidate(),
-                    _ => {}
-                }
-                (0, None)
-            }
-            WM_SETTINGCHANGE => {
-                ui.apply_theme(); // follows Windows' light/dark switch live
-                (0, None)
-            }
-            WM_DPICHANGED => {
-                let r = unsafe { *(lparam.0 as *const RECT) };
-                ui.fit_to_dpi(Some(r));
-                ui.invalidate();
-                (0, None)
-            }
-            WM_CLOSE => (0, ui.close()),
-            _ => return None,
-        };
-        Some((result, later))
-    });
-    match handled {
-        Some((result, later)) => {
-            run(later);
-            LRESULT(result)
-        }
-        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
