@@ -15,7 +15,6 @@ use crate::i18n::{Lang, S};
 use crate::lrc::{self, Line, Lyrics};
 use crate::update::{self, Status as UpdateStatus};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
@@ -49,6 +48,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
+mod view;
+
+pub use view::{ExtractorModel, ExtractorModels, HOTKEY_LABELS, HotkeyProblem, View};
+
 // docs/design/settings-window-mockup.html; sizes in DIPs.
 const W: f32 = 860.0;
 const H: f32 = 560.0;
@@ -64,57 +67,6 @@ const SCROLL_DRAW_RIGHT: f32 = W - 4.0;
 const LIST_ROW: f32 = 26.0;
 const LIST_H: f32 = 270.0;
 const EDITOR_H: f32 = 300.0;
-
-/// What the Settings Window shows, from the main loop.
-#[derive(Debug, Clone, PartialEq)]
-pub struct View {
-    pub config: Config,
-    pub lyrics_folder: PathBuf,
-    pub shown: bool,
-    pub locked: bool,
-    pub start_with_windows: bool,
-    pub track: Option<Track>,
-    /// The current track's lyrics, as found (Offset included).
-    pub lyrics: Option<Lyrics>,
-    /// Where they came from: "Local", "LRCLIB", "NetEase"; `None` if not known.
-    pub source: Option<&'static str>,
-    /// Index of the line being sung.
-    pub sung: Option<usize>,
-    /// In Tap Sync: the times tapped so far.
-    pub taps: Option<Vec<i64>>,
-    /// As the Menu: `None` hides "Generate lyrics", `Some(enabled)` shows it.
-    pub can_generate: Option<bool>,
-    pub extractor_models: ExtractorModels,
-    pub hotkey_problem: Option<(usize, HotkeyProblem)>,
-    pub update_status: UpdateStatus,
-}
-
-/// One Whisper model reported by `extractor --list-models`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExtractorModel {
-    pub name: String,
-    pub cached: bool,
-}
-
-/// State of the async `extractor --list-models` query for the configured `lyric_extractor`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ExtractorModels {
-    Loading,
-    Ready(Vec<ExtractorModel>),
-    Unavailable,
-}
-
-/// Why a recorded hotkey wasn't saved.
-#[derive(Debug, Clone, PartialEq)]
-pub enum HotkeyProblem {
-    /// Another app holds it (`RegisterHotKey` refused).
-    Taken(String),
-    /// FloatLyric's hotkey at this index already uses it.
-    Duplicate(String, usize),
-}
-
-/// The hotkey rows, in `Hotkeys::all` order.
-pub const HOTKEY_LABELS: [S; 8] = [S::HkShowHide, S::HkLock, S::HkEarlier, S::HkLater, S::HkNextCandidate, S::HkTapSync, S::HkTapNext, S::HkTapUndo];
 
 const TABS: [(S, &str); 6] = [
     (S::TabGeneral, "\u{2699}"),
