@@ -1,4 +1,7 @@
 """extractor --artist <artist> --title <title> --duration <seconds> <plain-lyrics.txt> -o <out.lrc>
+extractor --audio <file> [--duration <seconds>] <plain-lyrics.txt> -o <out.lrc>
+
+--audio skips the YouTube search and download and aligns to a local audio file instead.
 
 Exit 0 with a Synced .lrc written to -o, or non-zero with a one-line reason on stderr.
 """
@@ -10,7 +13,9 @@ import io
 import sys
 from pathlib import Path
 
-from .align import AlignmentError, WHISPER_MODEL, align_lines, list_models, missing_models, resolve_device, separate_vocals
+from .align import (AlignmentError, WHISPER_MODEL, align_lines, list_models, missing_models, resolve_device, separate_vocals,
+                    stem_duration)
+from .local_source import LocalAudioError, local_audio
 from .lyrics import clean_lines, detect_language, format_lrc
 from .youtube_source import YouTubeSourceError, fetch_official_audio
 
@@ -27,7 +32,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto", help="compute device")
     parser.add_argument("--artist")
     parser.add_argument("--title")
-    parser.add_argument("--duration", type=int, help="track length in whole seconds")
+    parser.add_argument("--duration", type=int, help="track length in whole seconds (with --audio: read from the audio when omitted)")
+    parser.add_argument("--audio", type=Path, help="local audio file to align to instead of searching YouTube")
     parser.add_argument("lyrics", nargs="?", type=Path, help="Plain Lyrics text file")
     parser.add_argument("-o", "--output", type=Path, help="Synced .lrc to write")
     args = parser.parse_args(argv)
@@ -35,7 +41,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.lyrics is None:
             parser.error("the following arguments are required: lyrics")
     elif not args.list_models:
-        missing = [flag for flag, val in (("--artist", args.artist), ("--title", args.title), ("--duration", args.duration), ("lyrics", args.lyrics), ("-o/--output", args.output)) if val is None]
+        needed = [("lyrics", args.lyrics), ("-o/--output", args.output)]
+        if args.audio is None:  # only the YouTube search needs the track's identity
+            needed = [("--artist", args.artist), ("--title", args.title), ("--duration", args.duration), *needed]
+        missing = [flag for flag, val in needed if val is None]
         if missing:
             parser.error(f"the following arguments are required: {', '.join(missing)}")
     return args
@@ -70,14 +79,18 @@ def run(args: argparse.Namespace) -> None:
     try:
         device = resolve_device(args.device)
         stage("1/3 Finding the audio")
-        audio = fetch_official_audio(args.artist, args.title, args.duration)
+        if args.audio is not None:
+            audio_path = local_audio(args.audio).audio_path
+        else:
+            audio_path = fetch_official_audio(args.artist, args.title, args.duration).audio_path
         stage("2/3 Separating vocals")
-        vocals = separate_vocals(audio.audio_path, device=device, on_stage=stage)
+        vocals = separate_vocals(audio_path, device=device, on_stage=stage)
         stage("3/3 Aligning lyrics")
         timed = align_lines(vocals, lines, detect_language(lines), model_name=args.model, device=device, on_stage=stage)
-    except (YouTubeSourceError, AlignmentError) as error:
+    except (YouTubeSourceError, LocalAudioError, AlignmentError) as error:
         raise Failure(str(error)) from error
-    args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")
+    track_end = args.duration if args.duration is not None else stem_duration(vocals)
+    args.output.write_text(format_lrc(timed, track_end=track_end), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

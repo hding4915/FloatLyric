@@ -3,7 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval import _pick_duration, aggregate_errors, cached_vocals, evaluate_file, format_report, parse_lrc, score_times
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from eval import (_pick_duration, aggregate_errors, cached_vocals, evaluate_file, find_audio, format_report, parse_lrc,
+                  run_extractor_cli, score_times)
 
 
 class ParseLrcTests(unittest.TestCase):
@@ -94,6 +98,46 @@ class EvaluateFileTests(unittest.TestCase):
             self.assertEqual(cached_vocals("Artist - Song", data_root=root), vocals)
             with self.assertRaises(FileNotFoundError):
                 cached_vocals("Artist - Missing", data_root=root)
+
+
+class AudioDirTests(unittest.TestCase):
+    def test_find_audio_matches_the_lrc_stem_with_any_audio_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = Path(tmp)
+            (audio_dir / "Owl City - Good Time.lrc").write_text("", encoding="utf-8")
+            song = audio_dir / "Owl City - Good Time.opus"
+            song.write_bytes(b"audio")
+            self.assertEqual(find_audio(audio_dir, "Owl City - Good Time"), song)
+            with self.assertRaises(FileNotFoundError):
+                find_audio(audio_dir, "Owl City - Fireflies")
+
+    def test_audio_skips_the_lrclib_lookup_passes_audio_and_saves_the_prediction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lrc = Path(tmp) / "Owl City - Good Time.lrc"
+            lrc.write_text("[00:10.00]Woah-oh-oh-oh\n[00:15.00]It's always a good time\n", encoding="utf-8")
+            audio = Path(tmp) / "Owl City - Good Time.m4a"
+            seen = {}
+
+            def fake_run(artist, title, duration, plain, out, *, audio=None):
+                seen["args"] = (artist, title, duration, audio)
+                out.write_text("[00:10.20]Woah-oh-oh-oh\n[00:15.10]It's always a good time\n", encoding="utf-8")
+
+            def no_lookup(*_):
+                raise AssertionError("looked up LRCLIB")
+
+            out_dir = Path(tmp) / "pred"
+            result = evaluate_file(lrc, lookup_duration=no_lookup, run_extractor=fake_run, audio=audio, out_dir=out_dir)
+            self.assertEqual(seen["args"], ("Owl City", "Good Time", None, audio))
+            self.assertAlmostEqual(result.metrics.median_abs, 0.15)
+            self.assertIn("[00:10.20]", (out_dir / "Owl City - Good Time.lrc").read_text(encoding="utf-8"))
+
+    def test_run_extractor_cli_passes_audio_and_omits_unknown_duration(self):
+        calls = []
+        with patch("eval.subprocess.run", side_effect=lambda cmd, **_: calls.append(cmd) or SimpleNamespace(returncode=0)):
+            run_extractor_cli("A", "T", None, Path("p.txt"), Path("o.lrc"), audio=Path("a.flac"))
+            run_extractor_cli("A", "T", 200, Path("p.txt"), Path("o.lrc"))
+        self.assertEqual(calls[0][3:], ["--artist", "A", "--title", "T", "--audio", "a.flac", "p.txt", "-o", "o.lrc"])
+        self.assertEqual(calls[1][3:], ["--artist", "A", "--title", "T", "--duration", "200", "p.txt", "-o", "o.lrc"])
 
 
 if __name__ == "__main__":

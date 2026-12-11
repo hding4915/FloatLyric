@@ -1,6 +1,9 @@
 """Evaluate Lyric Extractor accuracy against LRCLIB Synced Lyrics.
 
-Usage: uv run --project extractor python extractor/eval.py <song.lrc> [...]
+Usage: uv run --project extractor python extractor/eval.py [--audio-dir DIR] [--out-dir DIR] <song.lrc> [...]
+
+--audio-dir aligns to local '<Artist> - <Title>.<ext>' audio instead of YouTube (and skips LRCLIB);
+--out-dir keeps each song's predicted .lrc for rescoring later.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -22,11 +26,12 @@ from pathlib import Path
 from extractor.lyrics import clean_lines, detect_language
 
 WITHIN_SECONDS = 0.5
+AUDIO_EXTENSIONS = (".flac", ".wav", ".m4a", ".opus", ".webm", ".ogg", ".mp3", ".aac")
 _TIME_TAG = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 _OFFSET_TAG = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 
 DurationLookup = Callable[[str, str, int, float], int]
-ExtractorRunner = Callable[[str, str, int, Path, Path], None]
+ExtractorRunner = Callable[..., None]  # (artist, title, duration | None, plain, out, *, audio=None)
 
 
 @dataclass(frozen=True)
@@ -134,9 +139,13 @@ def lrclib_duration(artist: str, title: str, expected_lines: int, min_duration: 
     raise RuntimeError(f"No LRCLIB duration for {artist} - {title}")
 
 
-def run_extractor_cli(artist: str, title: str, duration: int, plain: Path, out: Path) -> None:
-    cmd = [sys.executable, "-m", "extractor", "--artist", artist, "--title", title,
-           "--duration", str(duration), str(plain), "-o", str(out)]
+def run_extractor_cli(artist: str, title: str, duration: int | None, plain: Path, out: Path, *, audio: Path | None = None) -> None:
+    cmd = [sys.executable, "-m", "extractor", "--artist", artist, "--title", title]
+    if duration is not None:
+        cmd += ["--duration", str(duration)]
+    if audio is not None:
+        cmd += ["--audio", str(audio)]
+    cmd += [str(plain), "-o", str(out)]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"extractor exited with {proc.returncode}")
@@ -158,6 +167,21 @@ def cached_vocals(song_stem: str, *, data_root: Path | None = None) -> Path:
     raise FileNotFoundError(f"No cached vocals_bs.wav or vocals.wav for {song_stem}")
 
 
+def find_audio(audio_dir: Path, song_stem: str) -> Path:
+    """The '<Artist> - <Title>.<ext>' audio file for a ground-truth .lrc stem."""
+    for ext in AUDIO_EXTENSIONS:
+        candidate = audio_dir / f"{song_stem}{ext}"
+        if candidate.is_file() and candidate.stat().st_size:
+            return candidate
+    raise FileNotFoundError(f"No audio for {song_stem} in {audio_dir} ({', '.join(AUDIO_EXTENSIONS)})")
+
+
+def _save_prediction(out_dir: Path | None, song_stem: str, lrc_text: str) -> None:
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / f"{song_stem}.lrc").write_text(lrc_text, encoding="utf-8")
+
+
 def evaluate_cached(
     lrc_path: Path,
     model,
@@ -165,10 +189,13 @@ def evaluate_cached(
     ctc_bundles: dict | None = None,
     device: str = "cuda",
     data_root: Path | None = None,
+    audio: Path | None = None,
+    out_dir: Path | None = None,
 ) -> SongResult:
-    """Evaluate a ground-truth .lrc directly against cached vocals, reusing loaded models."""
-    from extractor.align import align_lines
+    """Evaluate a ground-truth .lrc directly against cached vocals (or `audio`'s, separated once), reusing loaded models."""
+    from extractor.align import align_lines, separate_vocals, stem_duration
     from extractor.ctc import CTC_MODELS, load_ctc
+    from extractor.lyrics import format_lrc
 
     gt = parse_lrc(lrc_path.read_text(encoding="utf-8"))
     if not gt:
@@ -182,14 +209,22 @@ def evaluate_cached(
             ctc_bundles[lang] = load_ctc(lang, device=device)
         bundle = ctc_bundles[lang]
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        if audio is not None:
+            from extractor.local_source import local_audio
+
+            vocals = separate_vocals(local_audio(audio, data_root=data_root).audio_path, device=device)
+        else:
+            vocals = cached_vocals(lrc_path.stem, data_root=data_root)
         timed = align_lines(
-            cached_vocals(lrc_path.stem, data_root=data_root),
+            vocals,
             gt_lines,
             lang,
             device=device,
             model=model,
             ctc_bundle=bundle,
         )
+    if out_dir is not None:
+        _save_prediction(out_dir, lrc_path.stem, format_lrc(timed, track_end=stem_duration(vocals)))
     return SongResult(lrc_path.stem, lang, score_times(gt_times, [s for s, _, _ in timed]))
 
 
@@ -198,6 +233,8 @@ def evaluate_file(
     *,
     lookup_duration: DurationLookup = lrclib_duration,
     run_extractor: ExtractorRunner = run_extractor_cli,
+    audio: Path | None = None,
+    out_dir: Path | None = None,
 ) -> SongResult:
     if " - " not in lrc_path.stem:
         raise ValueError(f"Expected '<Artist> - <Title>.lrc': {lrc_path.name}")
@@ -207,13 +244,17 @@ def evaluate_file(
         raise ValueError(f"No timed lines in {lrc_path.name}")
     gt_times = [t for t, _ in gt]
     gt_lines = [line for _, line in gt]
-    duration = lookup_duration(artist, title, len(gt_lines), gt_times[-1])
     with tempfile.TemporaryDirectory(prefix="floatlyric-eval-") as tmp:
         plain = Path(tmp) / "plain.txt"
         out = Path(tmp) / "out.lrc"
         plain.write_text("\n".join(gt_lines) + "\n", encoding="utf-8")
-        run_extractor(artist, title, duration, plain, out)
-        pred = parse_lrc(out.read_text(encoding="utf-8"))
+        if audio is not None:  # the extractor reads the track's length from the audio itself
+            run_extractor(artist, title, None, plain, out, audio=audio)
+        else:
+            run_extractor(artist, title, lookup_duration(artist, title, len(gt_lines), gt_times[-1]), plain, out)
+        pred_text = out.read_text(encoding="utf-8")
+        pred = parse_lrc(pred_text)
+    _save_prediction(out_dir, lrc_path.stem, pred_text)
     metrics = score_times(gt_times, [t for t, _ in pred])
     return SongResult(lrc_path.stem, detect_language(gt_lines), metrics)
 
@@ -245,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate Lyric Extractor against LRCLIB Synced Lyrics.")
     parser.add_argument("--cached", action="store_true",
                         help="reuse cached vocals.wav from searches.json and load Whisper once in-process (no LRCLIB)")
+    parser.add_argument("--audio-dir", type=Path,
+                        help="align to '<Artist> - <Title>.<ext>' audio from this folder instead of YouTube (no LRCLIB)")
+    parser.add_argument("--out-dir", type=Path, help="save each song's predicted .lrc here")
     parser.add_argument("files", nargs="+", type=Path, help="Ground-truth .lrc files ('<Artist> - <Title>.lrc')")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # the report has ≤; a cp950 console cannot print it
@@ -262,15 +306,18 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[str] = []
     for path in args.files:
         print(f"Evaluating {path.name}...", file=sys.stderr, flush=True)
+        started = time.perf_counter()
         try:
+            audio = find_audio(args.audio_dir, path.stem) if args.audio_dir is not None else None
             results.append(
-                evaluate_cached(path, model, ctc_bundles=ctc_bundles, device=device)
+                evaluate_cached(path, model, ctc_bundles=ctc_bundles, device=device, audio=audio, out_dir=args.out_dir)
                 if args.cached
-                else evaluate_file(path)
+                else evaluate_file(path, audio=audio, out_dir=args.out_dir)
             )
+            print(f"  done in {time.perf_counter() - started:.1f} s", file=sys.stderr, flush=True)
         except Exception as error:
             failures.append(f"{path.name}: {error}")
-            print(f"  FAILED: {error}", file=sys.stderr, flush=True)
+            print(f"  FAILED after {time.perf_counter() - started:.1f} s: {error}", file=sys.stderr, flush=True)
     if results:
         print(format_report(results))
     if failures:
