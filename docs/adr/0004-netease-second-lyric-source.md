@@ -4,6 +4,8 @@ About 15–20% of the user's songs have no Synced Lyrics on LRCLIB, mostly Chine
 
 **Update (v0.2.0)**: Because the NetEase endpoint is unofficial and undocumented, `netease_lyrics` defaults to `false` (opt-in) for new installations. Users can enable it in **Settings → General** (or `config.toml`) after seeing the unofficial-source notice; existing `config.toml` files that already saved `netease_lyrics = true` keep their setting.
 
+**Update (Word Timing, planned)**: A second, separate opt-in toggle (off by default) fetches NetEase's word-timed lyrics (`yrc`, via `/api/song/lyric/v1?yv=1`). With it on, NetEase is searched even when LRCLIB has Synced Lyrics, and a NetEase result with Word Timing within 2 s of the track's duration beats LRCLIB's line-only one. It does not need the NetEase lyrics toggle. Local Lyrics still win and are never replaced automatically, because a cached download can't be told apart from lyrics the user made or adjusted; "Next candidate" is how to switch. It is tried for every language. Spot check (2026-12-12): coverage is uneven: 4 of 5 English songs and 1 of 4 Chinese ones (孤勇者, timed per character) had `yrc`, the Japanese ones tried had none; the Lyric Extractor covers what NetEase lacks. `yrc` can carry credit lines like `lrc` does, and some songs' word pieces carry no spaces (`La`, `vie`, `en`).
+
 ## Considered options
 
 - **Genius**: its official API returns no lyrics, and scraping its pages is a ToS risk. Its search also returned HTTP 403 to plain requests. Rejected.

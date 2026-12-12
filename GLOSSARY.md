@@ -32,7 +32,7 @@ Lyrics where every line has a start time. Can drive the Lyric Bar directly.
 _Avoid_: timed lyrics, LRC (LRC is one file format, not the concept)
 
 ## Word Timing
-When each word of a line of Synced Lyrics starts, read from enhanced LRC's `<mm:ss.xx>` word tags. Optional: most Synced Lyrics only time whole lines. The words move with their line when the line's time changes.
+When each word of a line of Synced Lyrics starts, and optionally when the line's singing ends. A word is the smallest unit the source times: an English word, or a single Chinese or Japanese character (no word segmentation). A word lasts until the next word starts; the last word lasts until the line's singing ends, or until the next line if that isn't known. Optional: most Synced Lyrics only time whole lines. The words move with their line when the line's time changes. Drives the word-by-word highlight in the Lyric Bar.
 _Avoid_: karaoke timing, word-level LRC (enhanced LRC is one file format, not the concept)
 
 ## Offset
