@@ -14,7 +14,7 @@ impl L<'_> {
         let (undo, tap, toggle) = (with_key(self.t(S::Undo), &hk.tap_undo), with_key(self.t(S::TapLine), &hk.tap_next), with_key(self.t(S::StartTap), &hk.tap_sync));
         let lines: Vec<Line> = match &v.lyrics {
             Some(Lyrics::Synced { lines, .. }) => lines.clone(),
-            Some(Lyrics::Plain(t)) => t.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| Line { time_ms: 0, text: l.into() }).collect(),
+            Some(Lyrics::Plain(t)) => t.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| Line::new(0, l)).collect(),
             None => vec![],
         };
         let taps = v.taps.clone();
