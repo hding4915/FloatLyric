@@ -52,6 +52,8 @@ pub enum Event {
     LyricsResolved(Track, Option<Lyrics>),
     /// The `hide_when_paused` setting from config.toml.
     HideWhenPaused(bool),
+    /// The `word_highlight` setting from config.toml.
+    WordHighlight(bool),
     /// The show/hide hotkey.
     ToggleShown,
     /// Enter or leave Tap Sync (hotkey or Menu). Leaving before the last line saves nothing.
@@ -236,6 +238,8 @@ pub struct Core {
     /// Next-candidate cycle for the current track: `Some(empty)` while the search runs.
     candidates: Option<Vec<Lyrics>>,
     hide_when_paused: bool,
+    /// When true, suppress word-by-word fill on the Lyric Bar even when a line has Word Timing.
+    hide_word_highlight: bool,
     /// Hidden by the user with the show/hide hotkey.
     user_hidden: bool,
     /// In Tap Sync: the start times tapped so far, one per line from the first.
@@ -295,6 +299,10 @@ impl Core {
             }
             Event::HideWhenPaused(on) => {
                 self.hide_when_paused = on;
+                vec![]
+            }
+            Event::WordHighlight(on) => {
+                self.hide_word_highlight = !on;
                 vec![]
             }
             Event::ToggleShown => {
@@ -433,7 +441,10 @@ impl Core {
         } else if let Some(i) = self.sung_line(now_ms) {
             let lines = self.lyrics.as_ref().unwrap();
             let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
-            (Some(lines[i].text.clone()), lines[i].sung_progress(position, lines.get(i + 1).map(|l| l.time_ms)))
+            let sung = (!self.hide_word_highlight)
+                .then(|| lines[i].sung_progress(position, lines.get(i + 1).map(|l| l.time_ms)))
+                .flatten();
+            (Some(lines[i].text.clone()), sung)
         } else {
             (None, None)
         };
@@ -606,6 +617,17 @@ mod tests {
 ")));
         core.handle(Event::TapSync);
         assert_eq!(sung(&core, 1_500), (Some("▶ ab cd".into()), None));
+    }
+
+    #[test]
+    fn word_highlight_off_suppresses_word_fill_without_losing_word_timing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Lyrics::from_lrc("[00:01.00]<00:01.00>ab <00:02.00>cd\n")));
+        core.handle(Event::WordHighlight(false));
+        assert_eq!(sung(&core, 1_500), (Some("ab cd".into()), None));
+        core.handle(Event::WordHighlight(true));
+        assert_eq!(sung(&core, 1_500), (Some("ab cd".into()), Some(1.0)));
     }
 
     #[test]

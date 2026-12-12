@@ -11,7 +11,7 @@ impl L<'_> {
     pub(super) fn general(&mut self) {
         let v = &self.ui.view;
         let c = &v.config;
-        let (shown, locked, start, hide, trad) = (v.shown, v.locked, v.start_with_windows, c.hide_when_paused, c.traditional_chinese);
+        let (shown, locked, start, hide, trad, word_hl) = (v.shown, v.locked, v.start_with_windows, c.hide_when_paused, c.traditional_chinese, c.word_highlight);
         self.group(|l| {
             l.row(l.t(S::ShowBar), None, l.toggle(Tg::ShowBar, shown));
             l.row(l.t(S::Locked), Some((l.t(S::LockedHint).into(), St::Dim)), l.toggle(Tg::Locked, locked));
@@ -36,6 +36,7 @@ impl L<'_> {
             l.row(l.t(S::Theme), None, l.choice(Ch::Theme, theme, 180.0));
             l.row(l.t(S::Language), None, l.choice(Ch::Language, language, 180.0));
             l.row(l.t(S::Traditional), Some((l.t(S::TraditionalHint).into(), St::Dim)), l.toggle(Tg::Traditional, trad));
+            l.row(l.t(S::WordHighlight), Some((l.t(S::WordHighlightHint).into(), St::Dim)), l.toggle(Tg::WordHighlight, word_hl));
             l.row(l.t(S::Font), None, l.choice(Ch::Font, &font, 240.0));
             let size_slider = l.ui.slider_frac(Sl::FontSize);
             l.row(l.t(S::FontSize), None, vec![(140.0, Some(Id::Slider(Sl::FontSize)), Draw::Slider(size_slider)), (44.0, None, Draw::Chip(format!("{size}"), false))]);
