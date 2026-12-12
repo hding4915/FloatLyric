@@ -42,3 +42,37 @@ jobs:
           files: |
             target/release/floatlyric.exe
             LICENSE
+
+  # Submits the new version to winget-pkgs once the GitHub Release above is
+  # published. Only meaningful after hding4915.FloatLyric already exists in
+  # microsoft/winget-pkgs (first version: microsoft/winget-pkgs#497250).
+  # Needs a classic PAT (public_repo + workflow scopes) stored as the
+  # WINGET_TOKEN repo secret and a winget-pkgs fork under the repo owner.
+  # If the secret is not set, the job skips the publish step instead of failing.
+  winget:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check for WINGET_TOKEN secret
+        id: token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -n "$WINGET_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WINGET_TOKEN secret is not set; skipping winget submission."
+          fi
+      - name: Submit to winget
+        if: steps.token.outputs.present == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: hding4915.FloatLyric
+          # Portable exe: komac reuses InstallerType/Commands/Dependencies from
+          # the previous manifest and only swaps the URL + hash.
+          installers-regex: '^floatlyric\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
