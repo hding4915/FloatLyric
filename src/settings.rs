@@ -147,6 +147,7 @@ enum Tg {
     ShowBar,
     Locked,
     HideWhenPaused,
+    AnyPlayer,
     StartWithWindows,
     Traditional,
     NetEase,
@@ -1145,6 +1146,7 @@ impl Ui {
                 Tg::Locked => push(Input::LockUnlockHotkey),
                 Tg::StartWithWindows => push(Input::StartWithWindows),
                 Tg::HideWhenPaused => self.set(|c| c.hide_when_paused = !c.hide_when_paused),
+                Tg::AnyPlayer => self.set(|c| c.any_player = !c.any_player),
                 Tg::Traditional => self.set(|c| c.traditional_chinese = !c.traditional_chinese),
                 Tg::NetEase => self.set(|c| c.netease_lyrics = !c.netease_lyrics),
                 Tg::TapUndoRewinds => self.set(|c| c.tap_undo_rewinds = !c.tap_undo_rewinds),
@@ -1612,6 +1614,7 @@ impl L<'_> {
             l.row(l.t(S::ShowBar), None, l.toggle(Tg::ShowBar, shown));
             l.row(l.t(S::Locked), Some((l.t(S::LockedHint).into(), St::Dim)), l.toggle(Tg::Locked, locked));
             l.row(l.t(S::HideWhenPaused), None, l.toggle(Tg::HideWhenPaused, hide));
+            l.row(l.t(S::AnyPlayer), Some((l.t(S::AnyPlayerHint).into(), St::Dim)), l.toggle(Tg::AnyPlayer, c.any_player));
             l.row(l.t(S::StartWithWindows), None, l.toggle(Tg::StartWithWindows, start));
         });
         self.group_title(self.t(S::Appearance));
