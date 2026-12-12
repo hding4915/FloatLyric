@@ -6,23 +6,27 @@ from unittest.mock import patch
 from extractor.__main__ import main, parse_args
 from extractor.align import AlignmentError, line_start, list_models, missing_models, patch_failed_lines, resolve_device, unsure_runs
 from extractor.ctc import fuse_whisper_ctc
+from extractor.lyrics import TimedLine
 
 
 class PatchFailedLinesTests(unittest.TestCase):
     def test_failed_line_takes_the_retry_time_other_lines_keep_theirs(self):
         # "Endlessly" came back with zero duration at the next line's start.
-        first = [(60.0, 63.2, "a"), (72.2, 72.2, "Endlessly"), (72.2, 74.0, "Ah")]
-        retry = [(60.1, 63.3, "a"), (63.7, 66.2, "Endlessly"), (66.7, 68.0, "Ah")]
-        self.assertEqual(patch_failed_lines(first, retry), [(60.0, 63.2, "a"), (63.7, 66.2, "Endlessly"), (72.2, 74.0, "Ah")])
+        first = [TimedLine(60.0, 63.2, "a"), TimedLine(72.2, 72.2, "Endlessly"), TimedLine(72.2, 74.0, "Ah")]
+        retry = [TimedLine(60.1, 63.3, "a"), TimedLine(63.7, 66.2, "Endlessly"), TimedLine(66.7, 68.0, "Ah")]
+        self.assertEqual(
+            patch_failed_lines(first, retry),
+            [TimedLine(60.0, 63.2, "a"), TimedLine(63.7, 66.2, "Endlessly"), TimedLine(72.2, 74.0, "Ah")],
+        )
 
     def test_retry_time_out_of_order_is_not_used(self):
-        first = [(10.0, 12.0, "a"), (20.0, 20.0, "b"), (20.0, 22.0, "c")]
-        retry = [(10.0, 12.0, "a"), (25.0, 26.0, "b"), (20.0, 22.0, "c")]
+        first = [TimedLine(10.0, 12.0, "a"), TimedLine(20.0, 20.0, "b"), TimedLine(20.0, 22.0, "c")]
+        retry = [TimedLine(10.0, 12.0, "a"), TimedLine(25.0, 26.0, "b"), TimedLine(20.0, 22.0, "c")]
         self.assertEqual(patch_failed_lines(first, retry), first)
 
     def test_retry_that_failed_too_is_not_used(self):
-        first = [(10.0, 12.0, "a"), (20.0, 20.0, "b"), (20.0, 22.0, "c")]
-        retry = [(10.0, 12.0, "a"), (15.0, 15.0, "b"), (20.0, 22.0, "c")]
+        first = [TimedLine(10.0, 12.0, "a"), TimedLine(20.0, 20.0, "b"), TimedLine(20.0, 22.0, "c")]
+        retry = [TimedLine(10.0, 12.0, "a"), TimedLine(15.0, 15.0, "b"), TimedLine(20.0, 22.0, "c")]
         self.assertEqual(patch_failed_lines(first, retry), first)
 
 
@@ -46,9 +50,39 @@ class LineTimingTests(unittest.TestCase):
         self.assertEqual(unsure_runs([0.9, 0.2, 0.80, 0.8], silent=[False, True, False, False]), [(1, 2)])
 
     def test_fuse_whisper_ctc_averages_close_lines_and_keeps_whisper_on_large_gaps(self):
-        whisp = [(10.0, 12.0, "a"), (20.0, 22.0, "b"), (30.0, 32.0, "c")]
-        ctc = [(10.4, 12.4, "a"), (23.0, 25.0, "b"), (30.6, 32.6, "c")]
-        self.assertEqual(fuse_whisper_ctc(whisp, ctc), [(10.2, 12.2, "a"), (20.0, 22.0, "b"), (30.3, 32.3, "c")])
+        whisp = [
+            TimedLine(10.0, 12.0, "風起", ((10.0, "風"), (11.0, "起"))),
+            TimedLine(20.0, 22.0, "霧散", ((20.0, "霧"), (21.0, "散"))),
+            TimedLine(30.0, 32.0, "雲開", ((30.0, "雲"), (31.0, "開"))),
+        ]
+        ctc = [
+            TimedLine(10.4, 12.4, "風起", ((10.4, "風"), (11.4, "起"))),
+            TimedLine(23.0, 25.0, "霧散", ((23.0, "霧"), (24.0, "散"))),
+            TimedLine(30.6, 32.6, "雲開", ((30.6, "雲"), (31.6, "開"))),
+        ]
+        fused = fuse_whisper_ctc(whisp, ctc)
+        self.assertEqual([(l.start, l.end, l.text) for l in fused], [(10.2, 12.2, "風起"), (20.0, 22.0, "霧散"), (30.3, 32.3, "雲開")])
+        self.assertEqual([w for _, w in fused[0].words], ["風", "起"])
+        self.assertAlmostEqual(fused[0].words[0][0], 10.2)
+        self.assertAlmostEqual(fused[0].words[1][0], 11.2)
+        # Disagreed and not fused: Word Timing is dropped.
+        self.assertEqual(fused[1].words, ())
+        self.assertEqual([w for _, w in fused[2].words], ["雲", "開"])
+        self.assertAlmostEqual(fused[2].words[0][0], 30.3)
+        self.assertAlmostEqual(fused[2].words[1][0], 31.3)
+
+    def test_fuse_whisper_ctc_drops_words_when_either_side_is_untrusted(self):
+        whisp = [
+            TimedLine(10.0, 12.0, "風起"),  # untrusted on Whisper side (e.g. unsure-realigned or low confidence)
+            TimedLine(20.0, 22.0, "雲開", ((20.0, "雲"), (21.0, "開"))),
+        ]
+        ctc = [
+            TimedLine(10.2, 12.2, "風起", ((10.2, "風"), (11.2, "起"))),
+            TimedLine(20.2, 22.2, "雲開"),  # untrusted on CTC side (low confidence)
+        ]
+        fused = fuse_whisper_ctc(whisp, ctc)
+        self.assertEqual(fused[0].words, ())
+        self.assertEqual(fused[1].words, ())
 
 
 class DeviceAndModelTests(unittest.TestCase):
@@ -125,7 +159,8 @@ class DeviceAndModelTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
             timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
-        self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 3.0, "b")])
+        self.assertEqual([(l.start, l.end, l.text) for l in timed], [(1.0, 2.0, "a"), (3.0, 3.0, "b")])
+        self.assertEqual(timed[1].words, ())
 
     def test_failed_vad_pass_falls_back_to_no_vad_when_it_places_more_lines_confidently(self):
         from pathlib import Path
@@ -143,7 +178,7 @@ class DeviceAndModelTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
             timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
-        self.assertEqual(timed, [(1.0, 2.0, "a"), (5.0, 7.0, "b")])
+        self.assertEqual([(l.start, l.end, l.text) for l in timed], [(1.0, 2.0, "a"), (5.0, 7.0, "b")])
         self.assertEqual(seen, [(True, False), (False, False)])
 
     def test_failed_vad_pass_keeps_vad_and_runs_uncapped_retry_when_no_vad_loses_confidence(self):
@@ -163,16 +198,115 @@ class DeviceAndModelTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=fake_align))}):
             timed = align_lines(Path("vocals.wav"), ["a", "b"], "fr", device="cpu")
-        self.assertEqual(timed, [(1.0, 2.0, "a"), (3.0, 4.0, "b")])
+        self.assertEqual([(l.start, l.end, l.text) for l in timed], [(1.0, 2.0, "a"), (3.0, 4.0, "b")])
 
     def test_align_lines_routes_english_directly_to_ctc(self):
         from pathlib import Path
         from extractor.align import align_lines
 
-        with patch("extractor.align.align_ctc", return_value=[(1.0, 2.0, "hello")]) as mock_ctc:
+        expected = [TimedLine(1.0, 2.0, "hello", ((1.0, "hello"),))]
+        with patch("extractor.align.align_ctc", return_value=expected) as mock_ctc:
             timed = align_lines(Path("vocals_bs.wav"), ["hello"], "en", device="cpu")
-        self.assertEqual(timed, [(1.0, 2.0, "hello")])
+        self.assertEqual(timed, expected)
         mock_ctc.assert_called_once()
+
+    def test_untrusted_low_confidence_line_drops_word_tags(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e, p, text: SimpleNamespace(start=s, end=e, probability=p, word=text)
+        res = SimpleNamespace(
+            segments=[
+                SimpleNamespace(words=[w(1.0, 1.4, 0.9, "Bonjour"), w(1.4, 2.0, 0.85, " monde")]),
+                SimpleNamespace(words=[w(3.0, 3.5, 0.20, "Au"), w(3.5, 4.0, 0.20, " revoir")]),
+            ]
+        )
+        with patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=lambda *a, **kw: res))}):
+            timed = align_lines(Path("vocals.wav"), ["Bonjour monde", "Au revoir"], "fr", device="cpu")
+        self.assertEqual(timed[0], TimedLine(1.0, 2.0, "Bonjour monde", ((1.0, "Bonjour "), (1.4, "monde"))))
+        self.assertEqual(timed[1], TimedLine(3.0, 4.0, "Au revoir", ()))
+
+    def test_untrusted_unsure_realigned_line_drops_word_tags(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e, p, text: SimpleNamespace(start=s, end=e, probability=p, word=text)
+        first_res = SimpleNamespace(
+            segments=[
+                SimpleNamespace(words=[w(1.0, 2.0, 0.9, "Un")]),
+                SimpleNamespace(words=[w(3.0, 4.0, 0.05, "Deux"), w(4.0, 5.0, 0.05, " trois")]),
+                SimpleNamespace(words=[w(10.0, 11.0, 0.9, "Quatre")]),
+            ]
+        )
+        realigned_res = SimpleNamespace(
+            segments=[
+                SimpleNamespace(words=[w(2.0, 3.0, 0.9, "Deux"), w(3.0, 4.0, 0.9, " trois")]),
+            ]
+        )
+        calls = [first_res, realigned_res]
+        fake_audio = [0.0] * (16000 * 15)
+        fake_sw_audio = SimpleNamespace(load_audio=lambda *a, **kw: fake_audio)
+        fake_sw = SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=lambda *a, **kw: calls.pop(0)))
+        with patch.dict(sys.modules, {"stable_whisper": fake_sw, "stable_whisper.audio": fake_sw_audio}):
+            timed = align_lines(Path("vocals.wav"), ["Un", "Deux trois", "Quatre"], "fr", device="cpu")
+        self.assertEqual(timed[0], TimedLine(1.0, 2.0, "Un", ((1.0, "Un"),)))
+        # Line 1 was re-aligned by _realign_unsure: keeps its re-aligned time (2.0 + 2.0 = 4.0..6.0), drops Word Timing.
+        self.assertEqual(timed[1], TimedLine(4.0, 6.0, "Deux trois", ()))
+        self.assertEqual(timed[2], TimedLine(10.0, 11.0, "Quatre", ((10.0, "Quatre"),)))
+
+    def test_untrusted_zh_when_ctc_fails_to_fuse_drops_word_tags(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from extractor.align import align_lines
+
+        w = lambda s, e, p, text: SimpleNamespace(start=s, end=e, probability=p, word=text)
+        res = SimpleNamespace(segments=[SimpleNamespace(words=[w(1.0, 1.5, 0.9, "風"), w(1.5, 2.0, 0.9, "起")])])
+        with (
+            patch.dict(sys.modules, {"stable_whisper": SimpleNamespace(load_faster_whisper=lambda *a, **kw: SimpleNamespace(align=lambda *a, **kw: res))}),
+            patch("extractor.align.align_ctc", side_effect=RuntimeError("ctc unavailable")),
+        ):
+            timed = align_lines(Path("vocals.wav"), ["風起"], "zh", device="cpu")
+        self.assertEqual(timed, [TimedLine(1.0, 2.0, "風起", ())])
+
+    def test_ctc_encode_units_cover_en_words_and_cjk_single_chars(self):
+        from types import SimpleNamespace
+        from extractor.ctc import _encode_lines_with_units
+
+        en_vocab = {c: i + 1 for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ'|")}
+        fake_anyascii = SimpleNamespace(anyascii=lambda s: s)
+        with patch.dict(sys.modules, {"anyascii": fake_anyascii}):
+            toks, ranges, units = _encode_lines_with_units(["Hello, — world!"], "en", en_vocab)
+        self.assertEqual(len(ranges), 1)
+        self.assertEqual([u[0] for u in units[0]], ["Hello, — ", "world!"])
+        self.assertEqual("".join(u[0] for u in units[0]), "Hello, — world!")
+        self.assertEqual(units[0][0][1], ranges[0][0])
+        self.assertEqual(units[0][-1][2], ranges[0][1])
+
+        zh_vocab = {"我": 1, "爱": 2, "你": 3, "B": 4, "A": 5, "Y": 6}
+        fake_pypinyin = SimpleNamespace(Style=SimpleNamespace(TONE3=0, NORMAL=1), lazy_pinyin=lambda ch, style=0: [""])
+        with (
+            patch.dict(sys.modules, {"pypinyin": fake_pypinyin}),
+            patch("extractor.ctc._to_simplified", side_effect=lambda s: s.replace("愛", "爱")),
+        ):
+            _, _, zh_units = _encode_lines_with_units(["我愛你 baby!"], "zh", zh_vocab)
+        self.assertEqual([u[0] for u in zh_units[0]], ["我", "愛", "你 ", "baby!"])
+
+        ja_vocab = {"夜": 1, "に": 2, "か": 3, "け": 4, "る": 5}
+        fake_tagger = lambda _raw: [
+            SimpleNamespace(surface="夜", feature=SimpleNamespace(kana="ヨル")),
+            SimpleNamespace(surface="に", feature=SimpleNamespace(kana="ニ")),
+            SimpleNamespace(surface="駆ける", feature=SimpleNamespace(kana="カケル")),
+        ]
+        fake_jaconv = SimpleNamespace(kata2hira=lambda s: s.replace("カケル", "かける"))
+        with (
+            patch.dict(sys.modules, {"jaconv": fake_jaconv}),
+            patch("extractor.ctc._get_ja_tagger", return_value=fake_tagger),
+        ):
+            _, _, ja_units = _encode_lines_with_units(["夜に駆ける"], "ja", ja_vocab)
+        self.assertEqual([u[0] for u in ja_units[0]], ["夜", "に", "駆", "け", "る"])
+        self.assertEqual([u[3] for u in ja_units[0][2:]], [0.0, 1 / 3, 2 / 3])
 
 
 class MissingModelsAndStagesTests(unittest.TestCase):

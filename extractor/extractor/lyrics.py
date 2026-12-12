@@ -3,8 +3,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 GAP_SECONDS = 3.0
+
+
+@dataclass(frozen=True)
+class TimedLine:
+    start: float
+    end: float
+    text: str
+    words: tuple[tuple[float, str], ...] = ()
 
 _SECTION_WORDS = (
     r"verse|chorus|pre-?chorus|post-?chorus|bridge|intro|outro|hook|refrain|interlude|instrumental|"
@@ -48,13 +57,37 @@ def _stamp(seconds: float) -> str:
     return f"[{cs // 6000:02d}:{cs % 6000 // 100:02d}.{cs % 100:02d}]"
 
 
-def format_lrc(lines: Sequence[tuple[float, float, str]], track_end: float) -> str:
-    """`[mm:ss.xx]text` per (start, end, text) line, plus an empty timed line at a line's end
-    when the next line (or the track's end) is more than 3 s away, so the Lyric Bar clears."""
+def _word_stamp(seconds: float) -> str:
+    cs = round(seconds * 100)
+    return f"<{cs // 6000:02d}:{cs % 6000 // 100:02d}.{cs % 100:02d}>"
+
+
+def _unpack_line(item: TimedLine | tuple[float, float, str]) -> tuple[float, float, str, tuple[tuple[float, str], ...]]:
+    if isinstance(item, TimedLine):
+        return item.start, item.end, item.text, item.words
+    start, end, text = item
+    return start, end, text, ()
+
+
+def format_lrc(lines: Sequence[TimedLine | tuple[float, float, str]], track_end: float) -> str:
+    """`[mm:ss.xx]text` (or enhanced LRC `<mm:ss.xx>` word tags + end tag when a line has Word Timing)
+    per line, plus an empty timed line at a line's end when the next line (or the track's end) is
+    more than 3 s away, so the Lyric Bar clears."""
+    unpacked = [_unpack_line(item) for item in lines]
     out = []
-    for i, (start, end, text) in enumerate(lines):
-        out.append(f"{_stamp(start)}{text}")
-        next_start = lines[i + 1][0] if i + 1 < len(lines) else track_end
+    for i, (start, end, text, words) in enumerate(unpacked):
+        if words:
+            clamped = []
+            prev = start
+            for t, word in words:
+                t = max(prev, min(end, t))
+                clamped.append(f"{_word_stamp(t)}{word}")
+                prev = t
+            body = "".join(clamped) + _word_stamp(max(prev, end))
+        else:
+            body = text
+        out.append(f"{_stamp(start)}{body}")
+        next_start = unpacked[i + 1][0] if i + 1 < len(unpacked) else track_end
         if next_start - end > GAP_SECONDS:
             out.append(_stamp(end))
     return "".join(f"{line}\n" for line in out)

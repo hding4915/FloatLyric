@@ -596,4 +596,52 @@ mod word_tests {
             Ok(())
         );
     }
+
+    #[test]
+    fn extractor_word_timing_output_round_trips_into_word_timing() {
+        // Mirrors extractor.lyrics.format_lrc output: English words, CJK single chars,
+        // trailing end tag per trusted line, plain line when untrusted, and >3 s gap clear.
+        let lrc = "\
+[00:12.00]<00:12.00>Hello <00:12.50>big <00:13.20>world<00:14.00>
+[00:15.00]Untrusted line
+[00:20.00]<00:20.00>夜<00:20.30>に<00:20.60>駆<00:20.90>け<00:21.20>る<00:21.80>
+[00:21.80]
+";
+        let lyrics = Lyrics::from_lrc(lrc).unwrap();
+        let Lyrics::Synced { ref lines, offset_ms } = lyrics else {
+            panic!("synced")
+        };
+        assert_eq!(offset_ms, 0);
+        assert_eq!(
+            lines,
+            &vec![
+                timed(
+                    12_000,
+                    vec![
+                        word(0, "Hello "),
+                        word(500, "big "),
+                        word(1_200, "world"),
+                        word(2_000, ""),
+                    ]
+                ),
+                Line::new(15_000, "Untrusted line"),
+                timed(
+                    20_000,
+                    vec![
+                        word(0, "夜"),
+                        word(300, "に"),
+                        word(600, "駆"),
+                        word(900, "け"),
+                        word(1_200, "る"),
+                        word(1_800, ""),
+                    ]
+                ),
+                Line::new(21_800, ""),
+            ]
+        );
+        assert_eq!(lines[0].sung_progress(13_600, Some(15_000)), Some(12.5));
+        assert_eq!(lines[1].sung_progress(16_000, Some(20_000)), None);
+        assert_eq!(lines[2].sung_progress(21_500, Some(21_800)), Some(4.5));
+        assert_eq!(lyrics.to_lrc(), lrc);
+    }
 }

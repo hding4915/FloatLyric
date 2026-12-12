@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import warnings
@@ -9,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .ctc import CTC_MODEL_LABELS, CTC_MODEL_SIZES_MB, CTC_MODELS, align_ctc, fuse_whisper_ctc, is_ctc_cached
+from .lyrics import TimedLine
 from .youtube_source import data_dir
 
 WHISPER_MODEL = "large-v3"  # faster-whisper; reuses the Hugging Face cache, no openai-whisper checkpoint
@@ -44,9 +46,13 @@ FAILURE_THRESHOLD = 0.3
 LOW_CONFIDENCE = 0.15
 # Neighbour of a silent misplaced line (e.g. dragged into an instrumental break) is included in the same realign run.
 NEIGHBOUR_LOW_CONFIDENCE = 0.35
+# Lines averaging below this keep only their line time, with no word tags.
+# shortcut: provisional threshold, tune in the follow-up word-level eval ticket.
+WORD_CONFIDENCE = 0.3
 SILENT_RMS = 0.015
 STRETCHED_WORD_SECONDS = 1.0
 SAMPLE_RATE = 16000  # what stable-ts expects for an audio array
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]")
 
 
 class AlignmentError(RuntimeError):
@@ -210,11 +216,11 @@ def _separate_htdemucs(audio: Path, device: str = "cpu", *, on_stage: Callable[[
     return vocals
 
 
-Timed = list[tuple[float, float, str]]
+Timed = list[TimedLine]
 
 
-def _failed(line: tuple[float, float, str]) -> bool:
-    return line[1] - line[0] == 0  # how stable-ts marks a line it could not place
+def _failed(line: TimedLine) -> bool:
+    return line.end - line.start == 0  # how stable-ts marks a line it could not place
 
 
 def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
@@ -223,16 +229,16 @@ def patch_failed_lines(first: Timed, retry: Timed) -> Timed:
     for i, line in enumerate(first):
         if not _failed(line) or _failed(retry[i]):
             continue
-        prev_start = out[i - 1][0] if i else 0.0
-        next_start = first[i + 1][0] if i + 1 < len(first) else float("inf")
-        if prev_start <= retry[i][0] <= next_start:
+        prev_start = out[i - 1].start if i else 0.0
+        next_start = first[i + 1].start if i + 1 < len(first) else float("inf")
+        if prev_start <= retry[i].start <= next_start:
             out[i] = retry[i]
     return out
 
 
 def align_lines(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
                 model=None, ctc_bundle=None, on_stage: Callable[[str], None] | None = None) -> Timed:
-    """(start, end, line) per line. Uses HuBERT CTC for English, Whisper+CTC consensus for zh/ja, Whisper otherwise."""
+    """TimedLine per line. Uses HuBERT CTC for English, Whisper+CTC consensus for zh/ja, Whisper otherwise."""
     if language == "en":
         return align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle, on_stage=on_stage)
     try:
@@ -246,7 +252,8 @@ def align_lines(vocals: Path, lines: list[str], language: str, model_name: str =
             ctc_timed = align_ctc(vocals, lines, language, device=device, bundle=ctc_bundle, on_stage=on_stage)
             return fuse_whisper_ctc(whisper_timed, ctc_timed)
         except Exception:
-            return whisper_timed
+            # Whisper and CTC were not fused: keep Whisper line times, drop Word Timing.
+            return [TimedLine(line.start, line.end, line.text) for line in whisper_timed]
     return whisper_timed
 
 
@@ -289,25 +296,81 @@ def _align_whisper(vocals: Path, lines: list[str], language: str, model_name: st
     return _realign_unsure(model, vocals, lines, language, timed, [confidence(ws) for ws in words], vad=vad)
 
 
-Words = list[tuple[float, float, float]]  # (start, end, probability) per word of one line
+Words = list[tuple[float, float, float] | tuple[float, float, float, str]]  # (start, end, probability[, text])
 
 
 def confidence(words: Words) -> float:
-    return sum(p for *_, p in words) / len(words)
+    return sum(w[2] for w in words) / len(words)
 
 
 def line_start(words: Words) -> float:
     """The first word's start, unless that word swallowed the silence before the line (斬 stretched over
     100.4–101.8 s for a line sung at 101.9 s): then its end minus the line's typical word length."""
-    first_start, first_end, _ = words[0]
-    typical = sorted(end - start for start, end, _ in words)[len(words) // 2]
+    first_start, first_end = words[0][0], words[0][1]
+    typical = sorted(w[1] - w[0] for w in words)[len(words) // 2]
     if first_end - first_start > max(STRETCHED_WORD_SECONDS, 2 * typical):
         return first_end - typical
     return first_start
 
 
+def _whisper_words(ws: Words, line: str, start: float, end: float) -> tuple[tuple[float, str], ...]:
+    """Map stable-ts word spans back onto exact slices of `line` (single CJK chars, whole Latin words)."""
+    if end <= start or confidence(ws) < WORD_CONFIDENCE:
+        return ()
+    texts = [w[3] if len(w) > 3 else "" for w in ws]
+    if not any(texts):
+        return ((start, line),)
+    built: list[list] = []
+    pending: list[str] = []
+    cursor = 0
+    for w, raw_piece in zip(ws, texts):
+        piece = raw_piece.strip()
+        if not piece:
+            continue
+        idx = line.find(piece, cursor)
+        if idx == -1:
+            return ()
+        if idx > cursor:
+            gap = line[cursor:idx]
+            if built:
+                built[-1][1] += gap
+            else:
+                pending.append(gap)
+        cursor = idx + len(piece)
+        w_start, w_end = w[0], w[1]
+        if _CJK.search(piece) and len(piece) > 1:
+            span = max(0.0, w_end - w_start)
+            for k, ch in enumerate(piece):
+                prefix = "".join(pending)
+                pending.clear()
+                built.append([w_start + span * k / len(piece), prefix + ch])
+        else:
+            prefix = "".join(pending)
+            pending.clear()
+            built.append([w_start, prefix + piece])
+    if cursor < len(line):
+        if built:
+            built[-1][1] += line[cursor:]
+        else:
+            return ()
+    if not built or "".join(t for _, t in built) != line:
+        return ()
+    clamped: list[tuple[float, str]] = []
+    prev = start
+    for t, text in built:
+        t = max(prev, min(end, t))
+        clamped.append((t, text))
+        prev = t
+    return tuple(clamped)
+
+
 def to_timed(words: list[Words], lines: list[str]) -> Timed:
-    return [(line_start(ws), ws[-1][1], line) for ws, line in zip(words, lines)]
+    out: Timed = []
+    for ws, line in zip(words, lines):
+        start = line_start(ws)
+        end = ws[-1][1]
+        out.append(TimedLine(start, end, line, _whisper_words(ws, line, start, end)))
+    return out
 
 
 def unsure_runs(confidences: list[float], *, silent: list[bool] | None = None) -> list[tuple[int, int]]:
@@ -345,7 +408,8 @@ def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed:
 
         audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
         silent = []
-        for s, _, _ in timed:
+        for line in timed:
+            s = line.start
             seg = audio[max(0, int(s * SAMPLE_RATE)) : min(len(audio), int((s + 0.6) * SAMPLE_RATE))]
             rms = float(np.sqrt(np.mean(seg * seg))) if len(seg) else 0.0
             silent.append(rms < SILENT_RMS)
@@ -358,8 +422,8 @@ def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed:
         audio = load_audio(str(vocals), sr=SAMPLE_RATE, verbose=None)
     out = list(timed)
     for i, j in runs:
-        start = out[i - 1][1] if i else 0.0
-        end = out[j][0] if j < len(out) else len(audio) / SAMPLE_RATE
+        start = out[i - 1].end if i else 0.0
+        end = out[j].start if j < len(out) else len(audio) / SAMPLE_RATE
         if end - start < 1.0:
             continue
         try:
@@ -367,7 +431,8 @@ def _realign_unsure(model, vocals: Path, lines: list[str], language: str, timed:
         except AlignmentError:
             continue
         if sum(map(confidence, words)) > sum(confidences[i:j]):
-            out[i:j] = [(s + start, e + start, line) for s, e, line in to_timed(words, lines[i:j])]
+            # Re-aligned by the unsure-line pass: keep line times, drop Word Timing.
+            out[i:j] = [TimedLine(line.start + start, line.end + start, line.text) for line in to_timed(words, lines[i:j])]
     return out
 
 
@@ -386,4 +451,4 @@ def _align(model, audio, lines: list[str], language: str, *, vad: bool = True, *
     segments = result.segments
     if len(segments) != len(lines) or any(not s.words for s in segments):
         raise AlignmentError(f"Alignment placed {len(segments)} of {len(lines)} lines")
-    return [[(w.start, w.end, w.probability) for w in s.words] for s in segments]
+    return [[(w.start, w.end, w.probability, getattr(w, "word", "")) for w in s.words] for s in segments]

@@ -1,6 +1,6 @@
 import unittest
 
-from extractor.lyrics import clean_lines, detect_language, format_lrc
+from extractor.lyrics import TimedLine, clean_lines, detect_language, format_lrc
 
 
 class CleanLinesTests(unittest.TestCase):
@@ -51,6 +51,29 @@ class FormatLrcTests(unittest.TestCase):
 
     def test_minutes_and_rounding(self):
         self.assertEqual(format_lrc([(125.999, 126.5, "X")], track_end=127), "[02:06.00]X\n")
+
+    def test_word_timing_emits_word_tags_and_trailing_end_tag(self):
+        lines = [
+            TimedLine(12.0, 14.0, "Hello big world", ((12.0, "Hello "), (12.5, "big "), (13.2, "world"))),
+            TimedLine(15.0, 17.0, "Untrusted line"),
+            TimedLine(20.0, 21.8, "夜に駆ける", ((20.0, "夜"), (20.3, "に"), (20.6, "駆"), (20.9, "け"), (21.2, "る"))),
+        ]
+        self.assertEqual(
+            format_lrc(lines, track_end=30.0),
+            "[00:12.00]<00:12.00>Hello <00:12.50>big <00:13.20>world<00:14.00>\n"
+            "[00:15.00]Untrusted line\n"
+            "[00:20.00]<00:20.00>夜<00:20.30>に<00:20.60>駆<00:20.90>け<00:21.20>る<00:21.80>\n"
+            "[00:21.80]\n",
+        )
+
+    def test_word_tags_are_clamped_monotonically_within_line_bounds(self):
+        lines = [
+            TimedLine(10.0, 12.0, "a b c", ((9.5, "a "), (11.0, "b "), (10.5, "c"))),
+        ]
+        self.assertEqual(
+            format_lrc(lines, track_end=13.0),
+            "[00:10.00]<00:10.00>a <00:11.00>b <00:11.00>c<00:12.00>\n",
+        )
 
 
 if __name__ == "__main__":

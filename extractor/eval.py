@@ -190,7 +190,7 @@ def evaluate_cached(
             model=model,
             ctc_bundle=bundle,
         )
-    return SongResult(lrc_path.stem, lang, score_times(gt_times, [s for s, _, _ in timed]))
+    return SongResult(lrc_path.stem, lang, score_times(gt_times, [line.start for line in timed]))
 
 
 def evaluate_file(
