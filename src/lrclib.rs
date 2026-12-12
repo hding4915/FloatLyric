@@ -92,8 +92,8 @@ mod tests {
                     duration_ms: 215_000,
                     lyrics: Lyrics::Synced {
                         lines: vec![
-                            Line { time_ms: 12_340, text: "Hello".into() },
-                            Line { time_ms: 15_000, text: "World".into() },
+                            Line::new(12_340, "Hello"),
+                            Line::new(15_000, "World"),
                         ],
                         offset_ms: 0,
                     },
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn synced_lyrics_win_over_plain_lyrics() {
         let c = to_candidate(hit(Some(200.0), Some("[00:01.00]Hi"), Some("Hi"))).unwrap();
-        assert_eq!(c.lyrics, Lyrics::Synced { lines: vec![Line { time_ms: 1_000, text: "Hi".into() }], offset_ms: 0 });
+        assert_eq!(c.lyrics, Lyrics::Synced { lines: vec![Line::new(1_000, "Hi")], offset_ms: 0 });
     }
 
     #[test]
