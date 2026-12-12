@@ -50,34 +50,83 @@ Do **not** tune parameters against Holdout. Evaluate only after Dev reaches ≥ 
 
 ## Word-Level References (NetEase `yrc`)
 
-Saved once as enhanced LRC under `G:\FloatLyric\eval-word-refs\<Artist> - <Title>.lrc` so word-level eval (`eval.py --cached G:\FloatLyric\eval-word-refs\*.lrc`) runs offline and repeatably.
+Saved once as enhanced LRC (including trailing `<end>` tag from `yrc` last-word duration) under `G:\FloatLyric\eval-word-refs\<Artist> - <Title>.lrc` so word-level eval (`eval.py --cached ...`) runs offline and repeatably.
 
-> **Language bias:** Dev word-level references lean English (4 of 5 Dev songs are English, 0 Chinese, 1 Japanese; Holdout has 2 Chinese and 0 Japanese), so Chinese and Japanese word accuracy is under-measured.
+Hard gates for word-level optimization (#51): per-song `Word shifted ≤0.5s ≥ 90%`, per-language word `Coverage ≥ 80%`, and zero regression on the 23-song line-level Dev/Holdout above. Primary optimization targets: `Word shifted ≤0.2s` and `End shifted ≤0.5s`.
 
-### Dev songs with word-level references (5/15: 4 en, 0 zh, 1 ja)
-- `G:\FloatLyric\eval-word-refs\Alex Goot - Photograph.lrc` (en, NetEase id `28248876`)
-- `G:\FloatLyric\eval-word-refs\Bon Jovi - Wanted Dead Or Alive.lrc` (en, NetEase id `1399052984`)
-- `G:\FloatLyric\eval-word-refs\HOYO-MiX - TruE.lrc` (en, NetEase id `1971144922`)
-- `G:\FloatLyric\eval-word-refs\Owl City - Good Time.lrc` (en, NetEase id `17706562`)
-- `G:\FloatLyric\eval-word-refs\Kenshi Yonezu - Lemon.lrc` (ja, NetEase id `1466598056`)
+### Word Dev Set (15 verified songs: 5 en, 5 zh, 5 ja)
 
-### Dev songs without NetEase word timing (10/15: 3 en, 4 zh, 3 ja)
-- English: `Pretty Patterns - VOIDS`, `Sān-Z - Stars Align`, `Wuthering Waves - Voyaging Star's Farewell`
-- Chinese: `Wuthering Waves - 塵外客`, `Wuthering Waves - Hear the Wind Sing`, `Wuthering Waves - Moon's Voice Ends, Heart's Light Shines`, `Wuthering Waves - Song of Xuanling`
-- Japanese: `Wuthering Waves - 絶やさぬスタートーチ`, `YOASOBI - 夜に駆ける` (only a Project Sekai cover has `yrc`, excluded), `Yorushika - ただ君に晴れ`
+Stratified across slow ballad, mid-tempo pop, and fast rock/anime/rap per language.
 
-### Holdout songs with word-level references (2/8: 0 en, 2 zh, 0 ja)
-- `G:\FloatLyric\eval-word-refs\Eric Chou - 你，好不好？.lrc` (zh, NetEase id `424264505`)
-- `G:\FloatLyric\eval-word-refs\Mayday - 突然好想你.lrc` (zh, NetEase id `385781`)
+#### English (5)
+- `G:\FloatLyric\eval-word-refs\Alex Goot - Photograph.lrc` (en, mid-acoustic, NetEase id `28248876`)
+- `G:\FloatLyric\eval-word-refs\Bon Jovi - Wanted Dead Or Alive.lrc` (en, rock-ballad, NetEase id `1399052984`)
+- `G:\FloatLyric\eval-word-refs\HOYO-MiX - TruE.lrc` (en, slow-ballad, NetEase id `1971144922`)
+- `G:\FloatLyric\eval-word-refs\Owl City - Good Time.lrc` (en, upbeat-pop, NetEase id `17706562`)
+- `G:\FloatLyric\eval-word-refs\Linkin Park - Numb.lrc` (en, fast-rock, NetEase id `16686599`)
 
-### Holdout songs without NetEase word timing (6/8: 3 en, 1 zh, 2 ja)
-- English: `Pretty Patterns - ATLAS`, `Wuthering Waves - Bury Me in Sunlight`, `Wuthering Waves - Eisodus`
-- Chinese: `Wuthering Waves - 心願吟`
-- Japanese: `Aimyon - マリーゴールド`, `Kenshi Yonezu - KICK BACK`
+#### Chinese (5)
+- `G:\FloatLyric\eval-word-refs\JJ Lin - 修煉愛情.lrc` (zh, slow-ballad, NetEase id `25727803`)
+- `G:\FloatLyric\eval-word-refs\Eason Chan - 十年.lrc` (zh, slow-ballad, NetEase id `66842`)
+- `G:\FloatLyric\eval-word-refs\G.E.M. - 光年之外.lrc` (zh, mid-power, NetEase id `449818741`)
+- `G:\FloatLyric\eval-word-refs\Mayday - 倔強.lrc` (zh, fast-rock, NetEase id `386005`)
+- `G:\FloatLyric\eval-word-refs\G.E.M. - 差不多姑娘.lrc` (zh, fast-rap, NetEase id `1379444316`)
 
-### Trust Threshold Tuning (2026-12-12)
+#### Japanese (5)
+- `G:\FloatLyric\eval-word-refs\Kenshi Yonezu - Lemon.lrc` (ja, mid-ballad, NetEase id `1466598056`)
+- `G:\FloatLyric\eval-word-refs\YOASOBI - 優しい彗星.lrc` (ja, mid-pop, NetEase id `1809741562`)
+- `G:\FloatLyric\eval-word-refs\LiSA - 紅蓮華.lrc` (ja, fast-anime, NetEase id `1360592706`)
+- `G:\FloatLyric\eval-word-refs\LiSA - 炎.lrc` (ja, slow-ballad, NetEase id `1482909485`)
+- `G:\FloatLyric\eval-word-refs\Aimer - 残響散歌.lrc` (ja, fast-anime, NetEase id `1897084229`)
 
-Tuned `CTC_WORD_CONFIDENCE` on Dev only (`en`: `0.3 → 0.5`, `ja`: `0.05 → 0.01`; `zh` kept at `0.005` since Dev has no `zh` word references; Whisper `WORD_CONFIDENCE` kept at `0.3`):
+### Word Holdout Set (9 verified songs: 3 en, 3 zh, 3 ja)
+
+Do **not** tune parameters or inspect word-level errors on Word Holdout until Word Dev optimization is finalized. *(All 7 new Holdout tracks passed line-level hygiene at 92%–99% `Shifted ≤0.5s` without inspecting word-level scores.)*
+
+#### English (3)
+- `G:\FloatLyric\eval-word-refs\Adele - Someone Like You.lrc` (en, slow-ballad, NetEase id `16435049`)
+- `G:\FloatLyric\eval-word-refs\Taylor Swift - Blank Space.lrc` (en, mid-pop, NetEase id `29572501`)
+- `G:\FloatLyric\eval-word-refs\OneRepublic - Counting Stars.lrc` (en, fast-pop, NetEase id `26060065`)
+
+#### Chinese (3)
+- `G:\FloatLyric\eval-word-refs\Eric Chou - 你，好不好？.lrc` (zh, slow-ballad, NetEase id `424264505`)
+- `G:\FloatLyric\eval-word-refs\Mayday - 突然好想你.lrc` (zh, mid-rock, NetEase id `385781`)
+- `G:\FloatLyric\eval-word-refs\Eason Chan - 孤勇者.lrc` (zh, fast-pop, NetEase id `1901371647`)
+
+#### Japanese (3)
+- `G:\FloatLyric\eval-word-refs\Yuuri - ドライフラワー.lrc` (ja, slow-ballad, NetEase id `1905070116`)
+- `G:\FloatLyric\eval-word-refs\Fujii Kaze - きらり.lrc` (ja, mid-fast, NetEase id `1930772313`)
+- `G:\FloatLyric\eval-word-refs\YOASOBI - 怪物.lrc` (ja, fast-pop, NetEase id `1893590233`)
+
+### Word Dev Baseline (2026-12-12, #51 Phase 1)
+
+Measured via `eval.py --cached` on the 15-song Word Dev set (`CTC_WORD_CONFIDENCE`: `en:0.5, zh:0.005, ja:0.01`, `WORD_CONFIDENCE: 0.3`):
+
+| Group / Song | Lang | Words (Cov) | Word offset | Word med | Word ≤0.2s | Word ≤0.3s | Word ≤0.5s | End ≤0.5s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alex Goot - Photograph | en | 440/462 (95%) | +0.08s | 0.03s | 98% | 100% | 100% | 58% |
+| Bon Jovi - Wanted Dead Or Alive | en | 165/221 (75%) | +0.33s | 0.04s | 91% | 95% | 95% | 3% |
+| HOYO-MiX - TruE | en | 112/145 (77%) | +0.09s | 0.04s | 91% | 95% | 95% | 50% |
+| Owl City - Good Time | en | 258/337 (77%) | +0.06s | 0.03s | 95% | 95% | 97% | 74% |
+| Linkin Park - Numb | en | 231/295 (78%) | +0.07s | 0.02s | 97% | 97% | 100% | 50% |
+| JJ Lin - 修煉愛情 | zh | 434/434 (100%) | +0.04s | 0.07s | 87% | 95% | 100% | 21% |
+| Eason Chan - 十年 | zh | 276/294 (94%) | +0.46s | 0.06s | 95% | 99% | 100% | 39% |
+| G.E.M. - 光年之外 | zh | 338/397 (85%) | +0.07s | 0.07s | 91% | 96% | 99% | 52% |
+| Mayday - 倔強 | zh | 413/429 (96%) | +0.19s | 0.07s | 88% | 95% | 98% | 78% |
+| G.E.M. - 差不多姑娘 | zh | 709/747 (95%) | +0.06s | 0.04s | 97% | 97% | 98% | 79% |
+| Kenshi Yonezu - Lemon | ja | 446/518 (86%) | +0.41s | 0.10s | 72% | 83% | 93% | 63% |
+| YOASOBI - 優しい彗星 | ja | 360/424 (85%) | -0.68s | 0.09s | 79% | 87% | 94% | 79% |
+| LiSA - 紅蓮華 | ja | 282/473 (60%) | +0.02s | 0.09s | 71% | 79% | 85% | 54% |
+| LiSA - 炎 | ja | 309/361 (86%) | +0.02s | 0.09s | 74% | 82% | 91% | 32% |
+| Aimer - 残響散歌 | ja | 263/349 (75%) | +0.03s | 0.09s | 73% | 82% | 90% | 86% |
+| **en subtotal** | en | 1206/1460 (83%) | — | 0.03s | 95% | 97% | 98% | 49% |
+| **zh subtotal** | zh | 2170/2301 (94%) | — | 0.06s | 92% | 96% | 99% | 56% |
+| **ja subtotal** | ja | 1660/2125 (78%) | — | 0.09s | 74% | 83% | 91% | 63% |
+| **Overall** | all | 5036/5886 (86%) | — | 0.05s | 87% | 92% | 96% | 56% |
+
+### Trust Threshold Tuning (2026-12-12, #49)
+
+Tuned `CTC_WORD_CONFIDENCE` on the original 5-song Dev set (`en`: `0.3 → 0.5`, `ja`: `0.05 → 0.01`; `zh` kept at `0.005`; Whisper `WORD_CONFIDENCE` kept at `0.3`):
 
 | Split / Group | Before (`en:0.3, ja:0.05`) | After (`en:0.5, ja:0.01`) |
 | --- | --- | --- |
