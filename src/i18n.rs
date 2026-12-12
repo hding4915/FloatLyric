@@ -93,6 +93,8 @@ strings! {
     Locked => "鎖定歌詞列", "Locked";
     LockedHint => "點擊會穿透，不能拖曳", "Clicks pass through; the bar can't be dragged";
     HideWhenPaused => "暫停時隱藏", "Hide when paused";
+    AnyPlayer => "任何播放器", "Any player";
+    AnyPlayerHint => "關閉時只跟隨 Spotify；開啟時也跟隨其他播放器與瀏覽器（Spotify 優先）", "Off: Spotify only. On: other players and browsers too (Spotify first)";
     StartWithWindows => "開機時啟動", "Start with Windows";
     Appearance => "外觀", "Appearance";
     Theme => "設定視窗主題", "Settings theme";
@@ -131,7 +133,7 @@ strings! {
     ConfigFile => "config.toml", "config.toml";
     ConfigHint => "這裡沒有的設定，仍可直接改檔案", "Settings not shown here can still be edited in the file";
     Open => "開啟", "Open";
-    NoTrack => "Spotify 沒有在播放。", "Spotify isn't playing anything.";
+    NoTrack => "目前沒有播放中的曲目。", "Nothing is playing.";
     SourceLocal => "Local", "Local";
     SourceNone => "沒有歌詞", "No lyrics";
     NextCandidate => "下一個候選", "Next candidate";
@@ -148,7 +150,7 @@ strings! {
     Selected => "選取的 {} 行：", "{} lines selected:";
     Apply => "套用", "Apply";
     Cancel => "取消", "Cancel";
-    TimingHint => "點一行、Shift+點另一行選取一段。雙擊某一行，Spotify 會跳到那句。", "Click a line, Shift+click another to select a range. Double-click a line to play it in Spotify.";
+    TimingHint => "點一行、Shift+點另一行選取一段。雙擊某一行，播放器會跳到那句。", "Click a line, Shift+click another to select a range. Double-click a line to play it from there.";
     NoSynced => "這首歌沒有時間軸歌詞。", "This track has no Synced Lyrics.";
     Undo => "⟲ 上一步", "⟲ Undo";
     TapLine => "● 這句開始", "● Tap this line";
@@ -194,7 +196,7 @@ strings! {
     // Help tab
     HelpQuickStartTitle => "快速上手", "Quick Start";
     HelpAutoShowTitle => "自動顯示歌詞", "Automatic display";
-    HelpAutoShowBody => "開啟 Spotify 桌面版播歌，歌詞列會自動出現；未播歌時會自動隱藏並常駐於系統匣。", "Play a song in Spotify Desktop and the Lyric Bar appears automatically; when nothing plays, it stays hidden in the system tray.";
+    HelpAutoShowBody => "用 Spotify 桌面版（或開啟「任何播放器」後的其他播放器）播歌，歌詞列會自動出現；未播歌時會自動隱藏並常駐於系統匣。", "Play a song in Spotify Desktop (or, with Any player on, another player) and the Lyric Bar appears automatically; when nothing plays, it stays hidden in the system tray.";
     HelpMoveResizeTitle => "移動、縮放與鎖定", "Move, resize & lock";
     HelpMoveResizeBody => "解鎖歌詞列時可拖曳位置、拉左右邊緣調寬度、滾動滾輪調字級；鎖定後點擊會直接穿透到底層視窗。", "When unlocked, drag to move, drag the left/right edges to resize width, and scroll the wheel to change font size. When locked, clicks pass straight through.";
     HelpSettingsHotkeysTitle => "設定與全域快捷鍵", "Settings & global hotkeys";
@@ -203,7 +205,7 @@ strings! {
     HelpSourcesTitle => "歌詞來源與快取", "Sources & cache";
     HelpSourcesBody => "依序搜尋「本機歌詞 → LRCLIB → 網易雲音樂（選用，預設關閉）」，線上歌詞會自動快取到歌詞資料夾；配錯歌時可按「下一個候選」。", "Searches Local Lyrics → LRCLIB → NetEase Cloud Music (optional, off by default) and caches results locally. Use \"Next candidate\" if the wrong lyrics match.";
     HelpEditingTitle => "編輯歌詞與時間調整", "Edit lyrics & timing";
-    HelpEditingBody => "可直接修改 .lrc 文字與時間軸，或在「時間調整」頁批次平移區段時間；雙擊任一句會讓 Spotify 跳到該句，存檔後即成為本機歌詞。", "Edit .lrc text and timestamps directly, or shift whole-track / selected ranges in Timing. Double-click any line to seek Spotify; saving stores Local Lyrics.";
+    HelpEditingBody => "可直接修改 .lrc 文字與時間軸，或在「時間調整」頁批次平移區段時間；雙擊任一句會讓播放器跳到該句，存檔後即成為本機歌詞。", "Edit .lrc text and timestamps directly, or shift whole-track / selected ranges in Timing. Double-click any line to seek the player; saving stores Local Lyrics.";
     HelpTapSyncTitle => "Tap Sync 手動打拍", "Tap Sync";
     HelpTapSyncBody => "歌曲只有純文字歌詞時，邊聽歌邊按快捷鍵標記每句開頭，即可快速建立時間軸歌詞（支援上一步自動倒帶）。", "Turn Plain Lyrics into Synced Lyrics by tapping a hotkey at each line while listening (with optional rewind on undo).";
     HelpExtractorTitle => "Lyric Extractor（選配 AI 對齊）", "Lyric Extractor (Optional AI)";
@@ -212,7 +214,7 @@ strings! {
     HelpFaqMpoQ => "歌詞列在白色視窗上變淺、變糊？", "Lyric Bar looks washed out over white windows?";
     HelpFaqMpoA => "這是 Windows MPO 合成特性所致。請到「一般 → 外觀」將「背景不透明度」調高至 80%–96% 即可明顯改善。", "Caused by Windows MPO compositing. Go to General → Appearance and raise Background opacity to 80%–96%.";
     HelpFaqSpotifyQ => "沒有顯示歌詞或讀不到播放進度？", "Lyrics aren't showing or playback isn't detected?";
-    HelpFaqSpotifyA => "僅支援 Spotify 桌面版（不支援網頁版或其他播放器）。請確認 Spotify 桌面版正在播放且已啟用 Windows 媒體控制。", "Supports Spotify Desktop only (not web players or other apps). Make sure Spotify Desktop is playing with Windows media controls enabled.";
+    HelpFaqSpotifyA => "預設只跟隨 Spotify 桌面版；在「一般」開啟「任何播放器」可跟隨其他會出現在 Windows 媒體控制的播放器與瀏覽器。播放器沒有回報時間軸（例如部分網頁）時只顯示曲目資訊。", "Spotify Desktop is followed by default; turn on Any player in General to follow other players and browsers that show in Windows media controls. When a player reports no timeline (some web pages), only Track Info shows.";
     HelpAboutTitle => "關於 FloatLyric", "About FloatLyric";
 }
 
