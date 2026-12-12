@@ -143,6 +143,7 @@ strings! {
     NextCandidate => "下一個候選", "Next candidate";
     SearchWeb => "上網搜尋", "Search the web";
     Generate => "產生時間軸", "Generate lyrics";
+    GenerateWords => "補逐字時間軸", "Add word timing";
     Revert => "還原", "Revert";
     Save => "儲存", "Save";
     EditHint => "直接改文字和時間，存檔後會變成「本機歌詞」。♪ 是正在唱的那句。", "Edit text and times; saving makes them Local Lyrics. ♪ marks the line being sung.";

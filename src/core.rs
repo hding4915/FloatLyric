@@ -356,7 +356,7 @@ impl Core {
                 self.set_lyrics(Some(shifted.clone()));
                 vec![Effect::SaveLyrics(track, shifted)]
             }
-            Event::GenerateLyrics => match (&self.now_playing, self.current.as_ref().and_then(plain_text_for_extractor), &self.generating) {
+            Event::GenerateLyrics => match (&self.now_playing, self.current.as_ref().and_then(input_for_extractor), &self.generating) {
                 (Some(n), Some(text), None) => {
                     self.generating = Some((n.track.clone(), None));
                     vec![Effect::RunExtractor(n.track.clone(), text)]
@@ -392,7 +392,7 @@ impl Core {
 
     /// Whether "Generate timing" is enabled: the track has non-empty lyrics (Plain or Synced) and no run is going.
     pub fn can_generate_lyrics(&self) -> bool {
-        self.generating.is_none() && self.current.as_ref().and_then(plain_text_for_extractor).is_some()
+        self.generating.is_none() && self.current.as_ref().and_then(input_for_extractor).is_some()
     }
 
     fn playing(&self, track: &Track) -> bool {
@@ -468,13 +468,22 @@ impl Core {
     }
 }
 
-/// Plain sung lines to feed the Lyric Extractor, stripping timestamps and blank interlude lines.
-fn plain_text_for_extractor(lyrics: &Lyrics) -> Option<String> {
+/// Input to feed the Lyric Extractor: Plain Lyrics as-is, or line-timed LRC (with `offset_ms` applied
+/// and blank interludes dropped) so the extractor keeps existing line starts as anchors while adding Word Timing.
+fn input_for_extractor(lyrics: &Lyrics) -> Option<String> {
     match lyrics {
         Lyrics::Plain(text) => (!text.trim().is_empty()).then(|| text.clone()),
-        Lyrics::Synced { lines, .. } => {
-            let text = lines.iter().map(|l| l.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-            (!text.is_empty()).then_some(text)
+        Lyrics::Synced { lines, offset_ms } => {
+            let mut out = Vec::new();
+            for line in lines {
+                let text = line.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let cs = ((line.time_ms - offset_ms).max(0) + 5) / 10;
+                out.push(format!("[{:02}:{:02}.{:02}]{text}", cs / 6000, (cs % 6000) / 100, cs % 100));
+            }
+            (!out.is_empty()).then(|| out.join("\n"))
         }
     }
 }
@@ -955,14 +964,17 @@ four"));
         assert!(!core.can_generate_lyrics(), "still looking up");
         assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
 
-        // Works on existing Synced Lyrics (e.g. line-timed LRCLIB) by stripping timestamps and blank interludes.
+        // Works on existing Synced Lyrics (e.g. line-timed LRCLIB) by passing anchored line times (with offset applied).
         let with_interlude = Lyrics::Synced {
-            lines: vec![Line::new(1_000, "Song one"), Line::new(3_000, ""), Line::new(5_000, "Song two")],
-            offset_ms: 0,
+            lines: vec![Line::new(1_500, "Song one"), Line::new(3_000, ""), Line::new(5_500, "Song two")],
+            offset_ms: 500,
         };
         core.handle(Event::LyricsResolved(track("Song"), Some(with_interlude)));
         assert!(core.can_generate_lyrics(), "can re-align existing Synced Lyrics");
-        assert_eq!(core.handle(Event::GenerateLyrics), vec![Effect::RunExtractor(track("Song"), "Song one\nSong two".into())]);
+        assert_eq!(
+            core.handle(Event::GenerateLyrics),
+            vec![Effect::RunExtractor(track("Song"), "[00:01.00]Song one\n[00:05.00]Song two".into())]
+        );
         assert!(!core.can_generate_lyrics(), "blocked while generating");
 
         // The extractor's .lrc arrives like any other lookup result and clears the running state.
