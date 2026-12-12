@@ -356,10 +356,10 @@ impl Core {
                 self.set_lyrics(Some(shifted.clone()));
                 vec![Effect::SaveLyrics(track, shifted)]
             }
-            Event::GenerateLyrics => match (&self.now_playing, &self.current, &self.generating) {
-                (Some(n), Some(Lyrics::Plain(text)), None) => {
+            Event::GenerateLyrics => match (&self.now_playing, self.current.as_ref().and_then(plain_text_for_extractor), &self.generating) {
+                (Some(n), Some(text), None) => {
                     self.generating = Some((n.track.clone(), None));
-                    vec![Effect::RunExtractor(n.track.clone(), text.clone())]
+                    vec![Effect::RunExtractor(n.track.clone(), text)]
                 }
                 _ => vec![],
             },
@@ -390,9 +390,9 @@ impl Core {
         self.current.as_ref()
     }
 
-    /// Whether the Menu's "generate lyrics for this track" is enabled: the track has Plain Lyrics and no run is going.
+    /// Whether "Generate timing" is enabled: the track has non-empty lyrics (Plain or Synced) and no run is going.
     pub fn can_generate_lyrics(&self) -> bool {
-        matches!(self.current, Some(Lyrics::Plain(_))) && self.generating.is_none()
+        self.generating.is_none() && self.current.as_ref().and_then(plain_text_for_extractor).is_some()
     }
 
     fn playing(&self, track: &Track) -> bool {
@@ -465,6 +465,17 @@ impl Core {
     /// False while hidden with the show/hide hotkey.
     pub fn shown(&self) -> bool {
         !self.user_hidden
+    }
+}
+
+/// Plain sung lines to feed the Lyric Extractor, stripping timestamps and blank interlude lines.
+fn plain_text_for_extractor(lyrics: &Lyrics) -> Option<String> {
+    match lyrics {
+        Lyrics::Plain(text) => (!text.trim().is_empty()).then(|| text.clone()),
+        Lyrics::Synced { lines, .. } => {
+            let text = lines.iter().map(|l| l.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+            (!text.is_empty()).then_some(text)
+        }
     }
 }
 
@@ -803,7 +814,7 @@ four
         for t in [1_000, 2_000, 3_000] {
             core.handle(Event::TapNext(t));
         }
-        assert!(!core.can_generate_lyrics(), "Tap Sync made them Synced Lyrics");
+        assert!(matches!(core.lyrics(), Some(Lyrics::Synced { .. })), "Tap Sync made them Synced Lyrics");
     }
 
     #[test]
@@ -938,24 +949,31 @@ four"));
     }
 
     #[test]
-    fn generate_lyrics_runs_the_extractor_only_on_plain_lyrics_and_its_result_replaces_them() {
+    fn generate_lyrics_runs_on_plain_or_synced_lyrics_and_its_result_replaces_them() {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         assert!(!core.can_generate_lyrics(), "still looking up");
         assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
 
+        // Works on existing Synced Lyrics (e.g. line-timed LRCLIB) by stripping timestamps and blank interludes.
+        let with_interlude = Lyrics::Synced {
+            lines: vec![Line::new(1_000, "Song one"), Line::new(3_000, ""), Line::new(5_000, "Song two")],
+            offset_ms: 0,
+        };
+        core.handle(Event::LyricsResolved(track("Song"), Some(with_interlude)));
+        assert!(core.can_generate_lyrics(), "can re-align existing Synced Lyrics");
+        assert_eq!(core.handle(Event::GenerateLyrics), vec![Effect::RunExtractor(track("Song"), "Song one\nSong two".into())]);
+        assert!(!core.can_generate_lyrics(), "blocked while generating");
+
+        // The extractor's .lrc arrives like any other lookup result and clears the running state.
         core.handle(lyrics("Song"));
-        assert!(!core.can_generate_lyrics(), "already Synced Lyrics");
-        assert_eq!(core.handle(Event::GenerateLyrics), vec![]);
+        assert_eq!(shown(&core, 5_000).as_deref(), Some("Song two"));
+        assert!(core.can_generate_lyrics(), "re-enabled once generation finishes");
 
         core.handle(plain("Song", "one\ntwo"));
         assert!(core.can_generate_lyrics());
         assert_eq!(core.handle(Event::GenerateLyrics), vec![Effect::RunExtractor(track("Song"), "one\ntwo".into())]);
-
-        // The extractor's .lrc arrives like any other lookup result.
         core.handle(lyrics("Song"));
-        assert_eq!(shown(&core, 5_000).as_deref(), Some("Song two"));
-        assert!(!core.can_generate_lyrics());
 
         core.handle(plain("Song", "one"));
         core.handle(playing("Other", 0, 0));
