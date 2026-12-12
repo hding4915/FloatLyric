@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import patch
 
 from extractor.__main__ import main, parse_args
-from extractor.align import AlignmentError, line_start, list_models, missing_models, patch_failed_lines, resolve_device, unsure_runs
+from extractor.align import AlignmentError, anchor_to_lines, line_start, list_models, missing_models, patch_failed_lines, resolve_device, unsure_runs
 from extractor.ctc import SAMPLE_RATE, _extend_end_rms, fuse_whisper_ctc
-from extractor.lyrics import TimedLine
+from extractor.lyrics import TimedLine, parse_anchored_lines
 
 
 class PatchFailedLinesTests(unittest.TestCase):
@@ -93,6 +93,31 @@ class LineTimingTests(unittest.TestCase):
         # Never crosses next_start.
         capped = _extend_end_rms(audio, line_start=1.0, end_t=1.8, next_start=2.2)
         self.assertAlmostEqual(capped, 2.2)
+
+    def test_parse_anchored_lines_detects_timed_lrc_and_falls_back_for_plain(self):
+        self.assertEqual(parse_anchored_lines("Hello\nWorld\n"), (["Hello", "World"], None))
+        lrc = "[offset:+500]\n[00:10.50]<00:10.50>Hello <00:11.00>world<00:11.50>\n[00:15.50]\n[00:20.50]Second line\n"
+        lines, anchors = parse_anchored_lines(lrc)
+        self.assertEqual(lines, ["Hello world", "Second line"])
+        self.assertEqual(anchors, [10.0, 20.0])
+
+    def test_anchor_to_lines_removes_global_offset_and_protects_drifted_lines(self):
+        # YouTube audio is +0.5s later than the existing LRC; line 2 drifted by -4.0s (e.g. humming).
+        timed = [
+            TimedLine(10.5, 12.5, "Line one", ((10.5, "Line "), (11.3, "one"))),
+            TimedLine(16.5, 18.0, "Hmm-mm", ((16.5, "Hmm-mm"),)),
+            TimedLine(30.6, 32.8, "Line three", ((30.6, "Line "), (31.4, "three"))),
+        ]
+        anchored = anchor_to_lines(timed, [10.0, 20.0, 30.0], track_end=40.0)
+        # Global delta is +0.5s: line 1 & 3 keep anchor starts and get -0.5s shifted word timing.
+        self.assertEqual(anchored[0].start, 10.0)
+        self.assertAlmostEqual(anchored[0].end, 12.0)
+        self.assertEqual(anchored[0].words, ((10.0, "Line "), (10.8, "one")))
+        # Line 2 drifted >1.0s: keeps anchor start (20.0), drops word timing.
+        self.assertEqual(anchored[1], TimedLine(20.0, 30.0, "Hmm-mm", ()))
+        self.assertEqual(anchored[2].start, 30.0)
+        self.assertAlmostEqual(anchored[2].end, 32.3)
+        self.assertEqual(anchored[2].words, ((30.1, "Line "), (30.9, "three")))
 
 
 class DeviceAndModelTests(unittest.TestCase):

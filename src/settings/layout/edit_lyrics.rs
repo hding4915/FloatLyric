@@ -22,7 +22,8 @@ impl L<'_> {
         }
         let mut left = vec![self.button(self.t(S::NextCandidate), B::NextCandidate, false, true), self.button(self.t(S::SearchWeb), B::SearchWeb, false, true)];
         if let Some(enabled) = can_generate {
-            left.push(self.button(self.t(S::Generate), B::Generate, false, enabled));
+            let label = if matches!(v.lyrics, Some(lrc::Lyrics::Synced { .. })) { S::GenerateWords } else { S::Generate };
+            left.push(self.button(self.t(label), B::Generate, false, enabled));
         }
         self.buttons(left, false);
         let right = vec![self.button(self.t(S::Revert), B::Revert, false, true), self.button(self.t(S::Save), B::Save, true, true)];

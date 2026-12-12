@@ -10,8 +10,8 @@ import io
 import sys
 from pathlib import Path
 
-from .align import AlignmentError, WHISPER_MODEL, align_lines, list_models, missing_models, resolve_device, separate_vocals
-from .lyrics import clean_lines, detect_language, format_lrc
+from .align import AlignmentError, WHISPER_MODEL, align_lines, anchor_to_lines, list_models, missing_models, resolve_device, separate_vocals
+from .lyrics import detect_language, format_lrc, parse_anchored_lines
 from .youtube_source import YouTubeSourceError, fetch_official_audio
 
 
@@ -52,7 +52,7 @@ def run(args: argparse.Namespace) -> None:
             stage(f"{name}\t{1 if cached else 0}")
         return
     try:
-        lines = clean_lines(args.lyrics.read_text(encoding="utf-8"))
+        lines, anchors = parse_anchored_lines(args.lyrics.read_text(encoding="utf-8"))
     except OSError as error:
         raise Failure(f"Cannot read the Plain Lyrics file: {error}") from error
     if args.check_missing:
@@ -75,6 +75,8 @@ def run(args: argparse.Namespace) -> None:
         vocals = separate_vocals(audio.audio_path, device=device, on_stage=stage)
         stage("3/3 Aligning lyrics")
         timed = align_lines(vocals, lines, detect_language(lines), model_name=args.model, device=device, on_stage=stage)
+        if anchors is not None:
+            timed = anchor_to_lines(timed, anchors, track_end=args.duration)
     except (YouTubeSourceError, AlignmentError) as error:
         raise Failure(str(error)) from error
     args.output.write_text(format_lrc(timed, track_end=args.duration), encoding="utf-8")

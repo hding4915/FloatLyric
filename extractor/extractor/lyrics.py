@@ -23,6 +23,9 @@ _SECTION_WORDS = (
 _LABEL = re.compile(rf"^(?:\[.*\]|【.*】|[(（]\s*(?:{_SECTION_WORDS})\s*\d*\s*:?\s*[)）])$", re.IGNORECASE)
 _KANA = re.compile(r"[\u3040-\u30ff\uff66-\uff9d]")
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_TIME_TAG = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+_WORD_TAG = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
+_OFFSET_TAG = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 
 
 # Genius pastes "You might also like" and up to 3 recommended songs (a title and an artists line each) mid-lyrics.
@@ -45,6 +48,34 @@ def clean_lines(text: str) -> list[str]:
         elif line and any(c.isalnum() for c in line):
             out.append(line)
     return out
+
+
+def parse_anchored_lines(text: str) -> tuple[list[str], list[float] | None]:
+    """Parse timed LRC into `(lines, anchor_starts)` when `[mm:ss.xx]` tags are present; else `(clean_lines, None)`."""
+    offset_s = 0.0
+    entries: list[tuple[float, str]] = []
+    for raw in text.replace("\ufeff", "").splitlines():
+        line = raw.strip()
+        if offset_match := _OFFSET_TAG.match(line):
+            offset_s = int(offset_match.group(1)) / 1000.0
+            continue
+        times: list[float] = []
+        pos = 0
+        while match := _TIME_TAG.match(line, pos):
+            times.append(int(match.group(1)) * 60 + float(match.group(2)))
+            pos = match.end()
+        if not times:
+            continue
+        plain = _WORD_TAG.sub("", line[pos:])
+        cleaned = clean_lines(plain)
+        if not cleaned:
+            continue
+        for t in times:
+            entries.append((t, cleaned[0]))
+    if not entries:
+        return clean_lines(text), None
+    entries.sort(key=lambda item: item[0])
+    return [body for _, body in entries], [max(0.0, t - offset_s) for t, _ in entries]
 
 
 def detect_language(lines: Iterable[str]) -> str:

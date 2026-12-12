@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 import re
+import statistics
 import subprocess
 import tempfile
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .ctc import CTC_MODEL_LABELS, CTC_MODEL_SIZES_MB, CTC_MODELS, align_ctc, fuse_whisper_ctc, is_ctc_cached
@@ -50,6 +51,7 @@ NEIGHBOUR_LOW_CONFIDENCE = 0.35
 WORD_CONFIDENCE = 0.3
 SILENT_RMS = 0.015
 STRETCHED_WORD_SECONDS = 1.0
+ANCHOR_MAX_DRIFT = 1.0
 SAMPLE_RATE = 16000  # what stable-ts expects for an audio array
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]")
 
@@ -254,6 +256,40 @@ def align_lines(vocals: Path, lines: list[str], language: str, model_name: str =
             # Whisper and CTC were not fused: keep Whisper line times, drop Word Timing.
             return [TimedLine(line.start, line.end, line.text) for line in whisper_timed]
     return whisper_timed
+
+
+def anchor_to_lines(
+    timed: Timed,
+    anchors: Sequence[float],
+    track_end: float,
+    *,
+    max_drift: float = ANCHOR_MAX_DRIFT,
+) -> Timed:
+    """Keep existing `.lrc` line starts as anchors while adding word timing from `timed` after removing
+    the global audio-vs-LRC offset. Lines that drifted past `max_drift` keep their anchor without word tags."""
+    if not timed or len(timed) != len(anchors):
+        return timed
+    delta = statistics.median(line.start - a for line, a in zip(timed, anchors))
+    out: Timed = []
+    for i, (line, a) in enumerate(zip(timed, anchors)):
+        next_a = anchors[i + 1] if i + 1 < len(anchors) else max(a, float(track_end))
+        shifted_start = line.start - delta
+        shifted_end = line.end - delta
+        if abs(shifted_start - a) <= max_drift:
+            end = min(next_a, max(a, shifted_end))
+            words: tuple[tuple[float, str], ...] = ()
+            if line.words:
+                clamped: list[tuple[float, str]] = []
+                prev = a
+                for wt, txt in line.words:
+                    t = max(prev, min(end, wt - delta))
+                    clamped.append((t, txt))
+                    prev = t
+                words = tuple(clamped)
+            out.append(TimedLine(a, end, line.text, words))
+        else:
+            out.append(TimedLine(a, next_a, line.text))
+    return out
 
 
 def _align_whisper(vocals: Path, lines: list[str], language: str, model_name: str = WHISPER_MODEL, device: str = "cuda", *,
