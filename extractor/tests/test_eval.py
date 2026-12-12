@@ -3,7 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval import _pick_duration, aggregate_errors, cached_vocals, evaluate_file, format_report, parse_lrc, score_times
+from eval import (
+    _pick_duration,
+    aggregate_errors,
+    cached_vocals,
+    evaluate_file,
+    format_report,
+    parse_lrc,
+    parse_word_lrc,
+    score_times,
+    score_words,
+)
 
 
 class ParseLrcTests(unittest.TestCase):
@@ -22,6 +32,54 @@ class ParseLrcTests(unittest.TestCase):
         lrc = "[offset:+500]\n[00:02.00][00:10.00]Chorus\n[00:05.00]Verse\n"
         # +500ms offset shows lines 0.5s sooner, matching FloatLyric's lrc.rs.
         self.assertEqual(parse_lrc(lrc), [(1.5, "Chorus"), (4.5, "Verse"), (9.5, "Chorus")])
+
+    def test_parse_word_lrc_extracts_words_drops_end_tags_and_strips_for_parse_lrc(self):
+        lrc = (
+            "[offset:+500]\n"
+            "[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.00>\n"
+            "[00:12.00]Plain line\n"
+        )
+        parsed = parse_word_lrc(lrc)
+        self.assertEqual(
+            parsed,
+            [
+                (9.5, "Hello world", ((9.5, "Hello "), (10.0, "world"))),
+                (11.5, "Plain line", ()),
+            ],
+        )
+        self.assertEqual(parse_lrc(lrc), [(9.5, "Hello world"), (11.5, "Plain line")])
+
+
+class ScoreWordsTests(unittest.TestCase):
+    def test_matches_by_line_and_position_across_punctuation_splits_and_dropped_lines(self):
+        ref = [
+            # Reference splits trailing `?` into its own tag; extractor keeps `head?` together.
+            ((10.0, "My "), (10.5, "head"), (10.9, "?")),
+            # Line 2 is dropped by extractor (untrusted) — counted in total_ref, skipped in scoring.
+            ((20.0, "Drop "), (20.4, "me")),
+            # Line 3 has a +1.0s constant offset plus small jitter.
+            ((30.0, "你"), (30.5, "好")),
+        ]
+        pred = [
+            ((11.0, "My "), (11.7, "head?")),
+            (),
+            ((31.0, "你"), (31.3, "好")),
+        ]
+        wm, total_ref = score_words(ref, pred)
+        self.assertEqual(total_ref, 6)  # `?` is punctuation-only, not counted
+        self.assertIsNotNone(wm)
+        assert wm is not None
+        self.assertEqual(wm.lines, 4)
+        self.assertAlmostEqual(wm.best_offset, 1.0)
+        self.assertAlmostEqual(wm.shifted_median_abs, 0.1)
+        self.assertAlmostEqual(wm.shifted_within_half, 1.0)
+
+    def test_all_dropped_returns_none_and_line_mismatch_raises(self):
+        wm, total_ref = score_words([((1.0, "Hi"),)], [()])
+        self.assertIsNone(wm)
+        self.assertEqual(total_ref, 1)
+        with self.assertRaises(ValueError):
+            score_words([((1.0, "Hi"),)], [])
 
 
 class ScoreTimesTests(unittest.TestCase):
@@ -76,6 +134,33 @@ class EvaluateFileTests(unittest.TestCase):
             report = format_report([result])
             self.assertIn("Bon Jovi - Wanted Dead Or Alive", report)
             self.assertIn("Overall", report)
+            self.assertNotIn("Word shifted", report)
+
+    def test_evaluate_file_scores_word_timing_when_reference_has_word_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lrc = Path(tmp) / "Bon Jovi - Wanted Dead Or Alive.lrc"
+            lrc.write_text(
+                "[00:48.00]<00:48.00>It's <00:48.50>all <00:49.00>the <00:49.50>same<00:50.00>\n"
+                "[00:51.50]<00:51.50>Only <00:52.00>names<00:52.50>\n",
+                encoding="utf-8",
+            )
+
+            def fake_run(_a: str, _t: str, _d: int, _plain: Path, out: Path) -> None:
+                out.write_text(
+                    "[00:49.00]<00:49.00>It's <00:49.60>all <00:49.90>the <00:50.50>same<00:51.00>\n"
+                    "[00:52.50]Only names\n",
+                    encoding="utf-8",
+                )
+
+            result = evaluate_file(lrc, lookup_duration=lambda _a, _t, _n, _m: 308, run_extractor=fake_run)
+            self.assertEqual(result.word_total, 6)
+            self.assertIsNotNone(result.word_metrics)
+            assert result.word_metrics is not None
+            self.assertEqual(result.word_metrics.lines, 4)
+            self.assertAlmostEqual(result.word_metrics.shifted_within_half, 1.0)
+            report = format_report([result])
+            self.assertIn("Word shifted ≤0.5s", report)
+            self.assertIn("4/6", report)
 
     def test_pick_duration_ignores_lrclib_hits_shorter_than_last_line(self):
         hits = [

@@ -23,6 +23,7 @@ from extractor.lyrics import clean_lines, detect_language
 
 WITHIN_SECONDS = 0.5
 _TIME_TAG = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+_WORD_TAG = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
 _OFFSET_TAG = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 
 DurationLookup = Callable[[str, str, int, float], int]
@@ -46,12 +47,33 @@ class SongResult:
     name: str
     language: str
     metrics: Metrics
+    word_metrics: Metrics | None = None
+    word_total: int = 0
 
 
-def parse_lrc(text: str) -> list[tuple[float, str]]:
-    """Timed sung lines `(start_seconds, text)` in time order, matching `clean_lines` filtering."""
+def _parse_word_tags(body: str, offset_s: float) -> tuple[str, tuple[tuple[float, str], ...]]:
+    """Strip enhanced-LRC `<mm:ss.xx>` tags from `body`, returning `(plain, words)`."""
+    matches = list(_WORD_TAG.finditer(body))
+    if not matches:
+        return body, ()
+    words: list[tuple[float, str]] = []
+    plain_parts: list[str] = []
+    if matches[0].start() > 0:
+        plain_parts.append(body[: matches[0].start()])
+    for i, m in enumerate(matches):
+        t = int(m.group(1)) * 60 + float(m.group(2)) - offset_s
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+        piece = body[m.end() : end]
+        plain_parts.append(piece)
+        if piece:
+            words.append((t, piece))
+    return "".join(plain_parts), tuple(words)
+
+
+def parse_word_lrc(text: str) -> list[tuple[float, str, tuple[tuple[float, str], ...]]]:
+    """Timed sung lines `(start_seconds, text, words)` in time order, matching `clean_lines` filtering."""
     offset_s = 0.0
-    entries: list[tuple[float, str]] = []
+    entries: list[tuple[float, str, tuple[tuple[float, str], ...]]] = []
     for raw in text.replace("\ufeff", "").splitlines():
         line = raw.strip()
         if offset_match := _OFFSET_TAG.match(line):
@@ -64,13 +86,19 @@ def parse_lrc(text: str) -> list[tuple[float, str]]:
             pos = match.end()
         if not times:
             continue
-        cleaned = clean_lines(line[pos:])
+        plain, words = _parse_word_tags(line[pos:], offset_s)
+        cleaned = clean_lines(plain)
         if not cleaned:
             continue
         for t in times:
-            entries.append((t, cleaned[0]))
+            entries.append((t, cleaned[0], words))
     entries.sort(key=lambda item: item[0])
-    return [(t - offset_s, body) for t, body in entries]
+    return [(t - offset_s, body, words) for t, body, words in entries]
+
+
+def parse_lrc(text: str) -> list[tuple[float, str]]:
+    """Timed sung lines `(start_seconds, text)` in time order, matching `clean_lines` filtering."""
+    return [(t, body) for t, body, _ in parse_word_lrc(text)]
 
 
 def _summarise(errors: Sequence[float]) -> tuple[float, float]:
@@ -89,6 +117,48 @@ def score_times(ground_truth: Sequence[float], predicted: Sequence[float]) -> Me
     med, within = _summarise(raw)
     s_med, s_within = _summarise(shifted)
     return Metrics(len(raw), raw, shifted, offset, med, within, s_med, s_within)
+
+
+def _word_positions(words: Sequence[tuple[float, str]]) -> dict[int, float]:
+    """Map each word's first visible character index in the stripped line to its start time."""
+    full = "".join(text for _, text in words)
+    trim_lead = len(full) - len(full.lstrip())
+    pos = 0
+    out: dict[int, float] = {}
+    for t, text in words:
+        lead = len(text) - len(text.lstrip())
+        visible = text.strip()
+        if any(c.isalnum() for c in visible):
+            out[pos + lead - trim_lead] = t
+        pos += len(text)
+    return out
+
+
+def score_words(
+    ref_lines: Sequence[Sequence[tuple[float, str]]],
+    pred_lines: Sequence[Sequence[tuple[float, str]]],
+) -> tuple[Metrics | None, int]:
+    """Score word start times matched by line and character position. Returns `(metrics, total_ref_words)`."""
+    if len(ref_lines) != len(pred_lines):
+        raise ValueError(f"Line count mismatch: ground truth has {len(ref_lines)}, extractor has {len(pred_lines)}")
+    gt_times: list[float] = []
+    pred_times: list[float] = []
+    total_ref = 0
+    for ref_words, pred_words in zip(ref_lines, pred_lines):
+        if not ref_words:
+            continue
+        ref_pos = _word_positions(ref_words)
+        total_ref += len(ref_pos)
+        if not pred_words:
+            continue
+        pred_pos = _word_positions(pred_words)
+        for char_idx, gt_t in ref_pos.items():
+            if char_idx in pred_pos:
+                gt_times.append(gt_t)
+                pred_times.append(pred_pos[char_idx])
+    if not gt_times:
+        return None, total_ref
+    return score_times(gt_times, pred_times), total_ref
 
 
 def aggregate_errors(items: Sequence[Metrics]) -> Metrics:
@@ -170,11 +240,12 @@ def evaluate_cached(
     from extractor.align import align_lines
     from extractor.ctc import CTC_MODELS, load_ctc
 
-    gt = parse_lrc(lrc_path.read_text(encoding="utf-8"))
+    gt = parse_word_lrc(lrc_path.read_text(encoding="utf-8"))
     if not gt:
         raise ValueError(f"No timed lines in {lrc_path.name}")
-    gt_times = [t for t, _ in gt]
-    gt_lines = [line for _, line in gt]
+    gt_times = [t for t, _, _ in gt]
+    gt_lines = [line for _, line, _ in gt]
+    gt_words = [words for _, _, words in gt]
     lang = detect_language(gt_lines)
     bundle = None
     if ctc_bundles is not None and lang in CTC_MODELS:
@@ -190,7 +261,8 @@ def evaluate_cached(
             model=model,
             ctc_bundle=bundle,
         )
-    return SongResult(lrc_path.stem, lang, score_times(gt_times, [line.start for line in timed]))
+    word_metrics, word_total = score_words(gt_words, [line.words for line in timed]) if any(gt_words) else (None, 0)
+    return SongResult(lrc_path.stem, lang, score_times(gt_times, [line.start for line in timed]), word_metrics, word_total)
 
 
 def evaluate_file(
@@ -202,42 +274,91 @@ def evaluate_file(
     if " - " not in lrc_path.stem:
         raise ValueError(f"Expected '<Artist> - <Title>.lrc': {lrc_path.name}")
     artist, title = lrc_path.stem.split(" - ", 1)
-    gt = parse_lrc(lrc_path.read_text(encoding="utf-8"))
+    gt = parse_word_lrc(lrc_path.read_text(encoding="utf-8"))
     if not gt:
         raise ValueError(f"No timed lines in {lrc_path.name}")
-    gt_times = [t for t, _ in gt]
-    gt_lines = [line for _, line in gt]
+    gt_times = [t for t, _, _ in gt]
+    gt_lines = [line for _, line, _ in gt]
+    gt_words = [words for _, _, words in gt]
     duration = lookup_duration(artist, title, len(gt_lines), gt_times[-1])
     with tempfile.TemporaryDirectory(prefix="floatlyric-eval-") as tmp:
         plain = Path(tmp) / "plain.txt"
         out = Path(tmp) / "out.lrc"
         plain.write_text("\n".join(gt_lines) + "\n", encoding="utf-8")
         run_extractor(artist, title, duration, plain, out)
-        pred = parse_lrc(out.read_text(encoding="utf-8"))
-    metrics = score_times(gt_times, [t for t, _ in pred])
-    return SongResult(lrc_path.stem, detect_language(gt_lines), metrics)
+        pred = parse_word_lrc(out.read_text(encoding="utf-8"))
+    metrics = score_times(gt_times, [t for t, _, _ in pred])
+    word_metrics, word_total = score_words(gt_words, [w for _, _, w in pred]) if any(gt_words) else (None, 0)
+    return SongResult(lrc_path.stem, detect_language(gt_lines), metrics, word_metrics, word_total)
 
 
-def _row(label: str, lang: str, m: Metrics, *, show_offset: bool = True) -> str:
+def _row(
+    label: str,
+    lang: str,
+    m: Metrics,
+    *,
+    show_offset: bool = True,
+    show_words: bool = False,
+    wm: Metrics | None = None,
+    word_total: int = 0,
+) -> str:
     offset = f"{m.best_offset:+.2f}s" if show_offset else "—"
-    return (
+    base = (
         f"| {label} | {lang} | {m.lines} | {m.median_abs:.2f}s | {m.within_half:.0%} "
         f"| {offset} | {m.shifted_median_abs:.2f}s | {m.shifted_within_half:.0%} |"
     )
+    if not show_words:
+        return base
+    if wm is not None:
+        return f"{base} {wm.lines}/{word_total} | {wm.shifted_median_abs:.2f}s | {wm.shifted_within_half:.0%} |"
+    count = f"0/{word_total}" if word_total else "—"
+    return f"{base} {count} | — | — |"
 
 
 def format_report(results: Sequence[SongResult]) -> str:
-    header = [
-        "| Song | Lang | Lines | Median | ≤0.5s | Offset | Shifted median | Shifted ≤0.5s |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    has_words = any(r.word_total > 0 or r.word_metrics is not None for r in results)
+    if has_words:
+        header = [
+            "| Song | Lang | Lines | Median | ≤0.5s | Offset | Shifted median | Shifted ≤0.5s | Words | Word shifted med | Word shifted ≤0.5s |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    else:
+        header = [
+            "| Song | Lang | Lines | Median | ≤0.5s | Offset | Shifted median | Shifted ≤0.5s |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    rows = [
+        _row(r.name, r.language, r.metrics, show_words=has_words, wm=r.word_metrics, word_total=r.word_total)
+        for r in results
     ]
-    rows = [_row(r.name, r.language, r.metrics) for r in results]
     by_lang = []
     for lang in ("en", "zh", "ja"):
-        group = [r.metrics for r in results if r.language == lang]
+        group = [r for r in results if r.language == lang]
         if group:
-            by_lang.append(_row(f"**{lang} subtotal**", lang, aggregate_errors(group), show_offset=False))
-    overall = _row("**Overall**", "all", aggregate_errors([r.metrics for r in results]), show_offset=False)
+            w_group = [r.word_metrics for r in group if r.word_metrics is not None]
+            w_tot = sum(r.word_total for r in group)
+            by_lang.append(
+                _row(
+                    f"**{lang} subtotal**",
+                    lang,
+                    aggregate_errors([r.metrics for r in group]),
+                    show_offset=False,
+                    show_words=has_words,
+                    wm=aggregate_errors(w_group) if w_group else None,
+                    word_total=w_tot,
+                )
+            )
+    all_wm = [r.word_metrics for r in results if r.word_metrics is not None]
+    all_wtot = sum(r.word_total for r in results)
+    overall = _row(
+        "**Overall**",
+        "all",
+        aggregate_errors([r.metrics for r in results]),
+        show_offset=False,
+        show_words=has_words,
+        wm=aggregate_errors(all_wm) if all_wm else None,
+        word_total=all_wtot,
+    )
     return "\n".join([*header, *rows, *by_lang, overall])
 
 

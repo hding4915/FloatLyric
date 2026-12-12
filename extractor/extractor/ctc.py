@@ -13,9 +13,9 @@ SAMPLE_RATE = 16000
 CHUNK_SECONDS = 30
 OVERLAP_SECONDS = 2
 CONSENSUS_MAX_GAP = 1.2
-# shortcut: provisional per-language thresholds on mean CTC token probability (zh/ja have ~3k-4k homophone classes);
-# tune in the follow-up word-level eval ticket.
-CTC_WORD_CONFIDENCE: dict[str, float] = {"en": 0.3, "zh": 0.005, "ja": 0.05}
+# Per-language thresholds on mean CTC token probability (zh/ja have ~3k-4k homophone classes);
+# tuned on Dev NetEase word-level references (en: 0.3->0.5, ja: 0.05->0.01; zh kept at 0.005 with no Dev zh refs).
+CTC_WORD_CONFIDENCE: dict[str, float] = {"en": 0.5, "zh": 0.005, "ja": 0.01}
 
 CTC_MODELS: dict[str, str] = {
     "en": "facebook/hubert-large-ls960-ft",

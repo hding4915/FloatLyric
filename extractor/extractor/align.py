@@ -46,8 +46,7 @@ FAILURE_THRESHOLD = 0.3
 LOW_CONFIDENCE = 0.15
 # Neighbour of a silent misplaced line (e.g. dragged into an instrumental break) is included in the same realign run.
 NEIGHBOUR_LOW_CONFIDENCE = 0.35
-# Lines averaging below this keep only their line time, with no word tags.
-# shortcut: provisional threshold, tune in the follow-up word-level eval ticket.
+# Lines averaging below this keep only their line time, with no word tags (kept at 0.3 after Dev word-level eval).
 WORD_CONFIDENCE = 0.3
 SILENT_RMS = 0.015
 STRETCHED_WORD_SECONDS = 1.0
