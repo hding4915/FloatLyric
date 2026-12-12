@@ -208,7 +208,8 @@ pub fn clean_title(title: &str) -> &str {
 }
 
 /// `lines` with `range` (indexes, in time order) moved by `delta_ms`, stopped at the neighbouring
-/// lines (and 0:00) so the order never changes. The Timing tab previews and applies this.
+/// lines (and 0:00) so the order never changes. Overhanging word/end tags at the boundary are
+/// clamped to the next line's start so they never overlap into it.
 pub fn shift_range(lines: &[Line], range: std::ops::RangeInclusive<usize>, delta_ms: i64) -> Vec<Line> {
     let (first, last) = (*range.start(), *range.end());
     let lower = if first == 0 { 0 } else { lines[first - 1].time_ms };
@@ -216,7 +217,21 @@ pub fn shift_range(lines: &[Line], range: std::ops::RangeInclusive<usize>, delta
     let delta = delta_ms.clamp(lower - lines[first].time_ms, upper - lines[last].time_ms);
     let mut out = lines.to_vec();
     out[range].iter_mut().for_each(|l| l.time_ms += delta);
+    if first > 0 {
+        let next_start = out[first].time_ms;
+        clamp_words_to(&mut out[first - 1], next_start);
+    }
+    if let Some(next_start) = out.get(last + 1).map(|l| l.time_ms) {
+        clamp_words_to(&mut out[last], next_start);
+    }
     out
+}
+
+fn clamp_words_to(line: &mut Line, limit_ms: i64) {
+    let max_delay = (limit_ms - line.time_ms).max(0);
+    for w in &mut line.words {
+        w.delay_ms = w.delay_ms.min(max_delay);
+    }
 }
 
 /// Estimated Timing: non-blank lines of Plain Lyrics spread evenly over the track's duration.
@@ -1308,6 +1323,26 @@ mod lookup_tests {
         assert_eq!(times(&shift_range(&lines, 1..=2, -10_000)), [1_000, 1_000, 5_000, 13_000]);
         assert_eq!(times(&shift_range(&lines, 0..=0, -5_000)), [0, 5_000, 9_000, 13_000], "never before 0:00");
         assert_eq!(times(&shift_range(&lines, 3..=3, 60_000)), [1_000, 5_000, 9_000, 73_000], "the last line has no neighbour after it");
+    }
+
+    #[test]
+    fn shift_range_clamps_overhanging_word_ends_at_boundaries() {
+        use crate::lrc::Word;
+        let line = |time_ms, end_delay| Line {
+            time_ms,
+            text: "ab".into(),
+            words: vec![Word { delay_ms: 0, text: "a".into() }, Word { delay_ms: 1_000, text: "b".into() }, Word { delay_ms: end_delay, text: String::new() }],
+        };
+        let lines = vec![line(10_000, 3_000), line(13_500, 2_500), line(17_000, 2_000)];
+        // Pull line 1 earlier by 1.0s (to 12.5s): line 0's end (was 13.0s) clamps to 12.5s (delay 2500).
+        let earlier = shift_range(&lines, 1..=1, -1_000);
+        assert_eq!(earlier[0].words.last().unwrap().delay_ms, 2_500);
+        assert_eq!(earlier[1].time_ms, 12_500);
+        assert_eq!(earlier[1].words.last().unwrap().delay_ms, 2_500, "moved line keeps its own duration");
+        // Push line 1 later by 2.0s (to 15.5s): line 1's end (would be 18.0s) clamps to line 2's 17.0s (delay 1500).
+        let later = shift_range(&lines, 1..=1, 2_000);
+        assert_eq!(later[1].time_ms, 15_500);
+        assert_eq!(later[1].words.last().unwrap().delay_ms, 1_500);
     }
 
     #[test]
