@@ -11,6 +11,7 @@ from eval import (
     format_report,
     parse_lrc,
     parse_word_lrc,
+    score_ends,
     score_times,
     score_words,
 )
@@ -80,6 +81,16 @@ class ScoreWordsTests(unittest.TestCase):
         self.assertEqual(total_ref, 1)
         with self.assertRaises(ValueError):
             score_words([((1.0, "Hi"),)], [])
+
+    def test_score_ends_preserves_systematic_end_bias_using_word_offset(self):
+        # Audio has +1.0s global offset, while predicted ends are 0.6s early relative to word starts.
+        em = score_ends([10.0, 20.0, 30.0], [10.4, None, 30.4], offset=1.0)
+        self.assertIsNotNone(em)
+        assert em is not None
+        self.assertEqual(em.lines, 2)
+        self.assertAlmostEqual(em.shifted_median_abs, 0.6)
+        self.assertAlmostEqual(em.shifted_within_half, 0.0)
+        self.assertAlmostEqual(em.within(0.2), 0.0)
 
 
 class ScoreTimesTests(unittest.TestCase):
@@ -157,10 +168,19 @@ class EvaluateFileTests(unittest.TestCase):
             self.assertIsNotNone(result.word_metrics)
             assert result.word_metrics is not None
             self.assertEqual(result.word_metrics.lines, 4)
+            self.assertAlmostEqual(result.word_metrics.within(0.2), 1.0)
             self.assertAlmostEqual(result.word_metrics.shifted_within_half, 1.0)
+            self.assertIsNotNone(result.end_metrics)
+            assert result.end_metrics is not None
+            self.assertEqual(result.end_metrics.lines, 1)
+            self.assertAlmostEqual(result.end_metrics.shifted_within_half, 1.0)
             report = format_report([result])
+            self.assertIn("Word offset", report)
+            self.assertIn("Word shifted ≤0.2s", report)
+            self.assertIn("Word shifted ≤0.3s", report)
             self.assertIn("Word shifted ≤0.5s", report)
-            self.assertIn("4/6", report)
+            self.assertIn("End shifted ≤0.5s", report)
+            self.assertIn("4/6 (67%)", report)
 
     def test_pick_duration_ignores_lrclib_hits_shorter_than_last_line(self):
         hits = [
