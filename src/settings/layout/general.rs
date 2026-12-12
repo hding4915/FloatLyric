@@ -47,6 +47,7 @@ impl L<'_> {
         self.group_title(self.t(S::Files));
         let folder = v.lyrics_folder.display().to_string();
         let netease = c.netease_lyrics;
+        let netease_word_timing = c.netease_word_timing;
         let extractor_set = c.lyric_extractor.is_some();
         let extractor = c.lyric_extractor.as_ref().map_or(self.t(S::NotSet).to_string(), |p| p.display().to_string());
         let model_label = match &v.extractor_models {
@@ -69,6 +70,7 @@ impl L<'_> {
             let change = l.button(l.t(S::Change), B::LyricsFolder, false, true);
             l.row(l.t(S::LyricsFolder), None, vec![(300.0, None, Draw::Text(folder, St::Mono, Align::Right)), change]);
             l.row(l.t(S::NetEaseLyrics), Some((l.t(S::NetEaseLyricsHint).into(), St::Dim)), l.toggle(Tg::NetEase, netease));
+            l.row(l.t(S::NetEaseWordTiming), Some((l.t(S::NetEaseWordTimingHint).into(), St::Dim)), l.toggle(Tg::NetEaseWordTiming, netease_word_timing));
             let open = l.button(l.t(S::Open), B::OpenConfig, false, true);
             l.row(l.t(S::ConfigFile), Some((l.t(S::ConfigHint).into(), St::Dim)), vec![open]);
         });

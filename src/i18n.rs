@@ -116,6 +116,8 @@ strings! {
     LyricsFolder => "歌詞資料夾", "Lyrics folder";
     NetEaseLyrics => "從網易雲音樂找歌詞", "Search NetEase Cloud Music";
     NetEaseLyricsHint => "排在 LRCLIB 之後；非官方來源，可能隨時失效或受條款限制（預設關閉）", "Searched after LRCLIB; unofficial source, may break or be restricted (off by default)";
+    NetEaseWordTiming => "從網易雲音樂取得逐字時間軸", "Word Timing from NetEase";
+    NetEaseWordTimingHint => "優先於 LRCLIB（各語言適用）；非官方來源，可能失效或受限制（預設關閉）", "Tried before LRCLIB for all languages; unofficial source, may break or be restricted";
     Change => "變更…", "Change…";
     Extractor => "Lyric Extractor", "Lyric Extractor";
     Choose => "選擇…", "Choose…";
@@ -203,7 +205,7 @@ strings! {
     HelpSettingsHotkeysBody => "滑鼠移到歌詞列上點擊齒輪，或右鍵點擊系統匣圖示開啟選單。所有快捷鍵（如 Ctrl+Alt+L 鎖定、Ctrl+Alt+H 顯示）皆可在「快捷鍵」分頁自訂。", "Hover over the Lyric Bar and click the gear, or right-click the tray icon for the Menu. Customize all shortcuts (e.g. Ctrl+Alt+L to lock, Ctrl+Alt+H to show) in the Hotkeys tab.";
     HelpToolsTitle => "歌詞與工具", "Lyrics & Tools";
     HelpSourcesTitle => "歌詞來源與快取", "Sources & cache";
-    HelpSourcesBody => "依序搜尋「本機歌詞 → LRCLIB → 網易雲音樂（選用，預設關閉）」，線上歌詞會自動快取到歌詞資料夾；配錯歌時可按「下一個候選」。", "Searches Local Lyrics → LRCLIB → NetEase Cloud Music (optional, off by default) and caches results locally. Use \"Next candidate\" if the wrong lyrics match.";
+    HelpSourcesBody => "依序搜尋「本機歌詞 → 網易雲逐字（選用）→ LRCLIB → 網易雲音樂（選用）」，線上歌詞會自動快取到歌詞資料夾；配錯歌時可按「下一個候選」。", "Searches Local Lyrics → NetEase Word Timing (optional) → LRCLIB → NetEase Cloud Music (optional) and caches results locally. Use \"Next candidate\" if the wrong lyrics match.";
     HelpEditingTitle => "編輯歌詞與時間調整", "Edit lyrics & timing";
     HelpEditingBody => "可直接修改 .lrc 文字與時間軸，或在「時間調整」頁批次平移區段時間；雙擊任一句會讓播放器跳到該句，存檔後即成為本機歌詞。", "Edit .lrc text and timestamps directly, or shift whole-track / selected ranges in Timing. Double-click any line to seek the player; saving stores Local Lyrics.";
     HelpTapSyncTitle => "Tap Sync 手動打拍", "Tap Sync";

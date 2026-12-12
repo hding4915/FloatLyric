@@ -6,7 +6,7 @@ A lightweight, native Windows floating lyrics bar for Spotify and other media pl
 
 - **Tiny & fast**: ~3.5 MB single executable, ~30 MB RAM idle, ~0% CPU during normal lyric playback.
 - **Zero player setup**: Reads track info, playback position, and seeks directly via Windows SMTC — no Spotify API keys or browser extensions required. Follows Spotify first; with **Any player** on, also Apple Music, Windows Media Player, browsers (YouTube) and other players that show in Windows media controls.
-- **Multi-source lyrics**: Local `.lrc` folder → [LRCLIB](https://lrclib.net/) → optional NetEase Cloud Music fallback (opt-in, off by default), with automatic local caching.
+- **Multi-source lyrics**: Local `.lrc` folder → optional **Word Timing from NetEase** (opt-in, off by default) → [LRCLIB](https://lrclib.net/) → optional NetEase Cloud Music fallback (opt-in, off by default), with automatic local caching.
 - **Built-in Settings Window**: Dark/light themes (or follow Windows), English / Traditional Chinese UI, built-in Help tab, and GitHub Releases update checker.
 
 ## Screenshots

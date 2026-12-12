@@ -7,7 +7,7 @@ use floatlyric::config::{Config, ExtractorDevice};
 use floatlyric::core::{self, Core, Effect, Event, LyricSource, LyricStore, MediaSource};
 use floatlyric::i18n::{Lang, S};
 use floatlyric::settings::{self, HotkeyProblem};
-use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::NetEase, smtc::Smtc, startup, update};
+use floatlyric::{folder::LyricsFolder, lrclib::Lrclib, netease::{NetEase, NetEaseWordTiming}, smtc::Smtc, startup, update};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,7 +37,7 @@ fn main() -> windows::core::Result<()> {
     update::cleanup_old_exe();
     let (config, first_run) = ConfigFile::open(Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("FloatLyric").join("config.toml"));
     let lyric_bar = LyricBar::new(&config.config)?;
-    let exit = run(Smtc::new()?, &[&Lrclib, &NetEase], lyric_bar, config, first_run);
+    let exit = run(Smtc::new()?, lyric_bar, config, first_run);
     // Release the single-instance mutex before spawning the new executable so it doesn't exit immediately.
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(single);
@@ -300,8 +300,7 @@ fn lyrics_folder(config: &Config) -> LyricsFolder {
     }
 }
 
-/// `sources`: the online LyricSources in lookup order.
-fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + Sync)], mut lyric_bar: LyricBar, mut config: ConfigFile, first_run: bool) -> Exit {
+fn run(media: impl MediaSource, mut lyric_bar: LyricBar, mut config: ConfigFile, first_run: bool) -> Exit {
     let mut store = Arc::new(lyrics_folder(&config.config));
     let (tx, rx) = mpsc::channel();
     // Where the current lyrics came from, for the Settings Window ("Local", "LRCLIB", "NetEase").
@@ -554,7 +553,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                 match effect {
                     Effect::FetchLyrics(track) => {
                         let (tx, source_tx, store) = (tx.clone(), source_tx.clone(), store.clone());
-                        let active = active_sources(sources, &config.config);
+                        let active = active_sources(&config.config);
                         std::thread::spawn(move || {
                             let found = core::lookup(&track, &*store, &active);
                             if let Some((_, from)) = &found {
@@ -565,7 +564,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
                     }
                     Effect::FetchCandidates(track) => {
                         let tx = tx.clone();
-                        let active = active_sources(sources, &config.config);
+                        let active = active_sources(&config.config);
                         std::thread::spawn(move || {
                             let found = core::candidates(&track, &active);
                             let _ = tx.send(Event::CandidatesResolved(track, found));
@@ -675,9 +674,18 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
     }
 }
 
-/// Online LyricSources enabled by `config`, in lookup order.
-fn active_sources(sources: &[&'static (dyn LyricSource + Sync)], config: &Config) -> Vec<&'static (dyn LyricSource + Sync)> {
-    sources.iter().copied().filter(|s| config.netease_lyrics || s.name() != NetEase.name()).collect()
+/// Online LyricSources enabled by `config`, in lookup order:
+/// NetEase Word Timing (opt-in) → LRCLIB → NetEase (opt-in).
+fn active_sources(config: &Config) -> Vec<&'static (dyn LyricSource + Sync)> {
+    let mut out: Vec<&'static (dyn LyricSource + Sync)> = Vec::with_capacity(3);
+    if config.netease_word_timing {
+        out.push(&NetEaseWordTiming);
+    }
+    out.push(&Lrclib);
+    if config.netease_lyrics {
+        out.push(&NetEase);
+    }
+    out
 }
 
 /// The config.toml settings the core keeps.
@@ -863,12 +871,14 @@ mod tests {
     }
 
     #[test]
-    fn active_sources_respects_netease_toggle() {
-        let all: &[&'static (dyn LyricSource + Sync)] = &[&Lrclib, &NetEase];
-        let disabled = Config::default();
-        assert_eq!(active_sources(all, &disabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB"]);
-
-        let enabled = Config { netease_lyrics: true, ..Config::default() };
-        assert_eq!(active_sources(all, &enabled).iter().map(|s| s.name()).collect::<Vec<_>>(), vec!["LRCLIB", "NetEase"]);
+    fn active_sources_respects_netease_toggles() {
+        let names = |c: &Config| active_sources(c).iter().map(|s| s.name()).collect::<Vec<_>>();
+        assert_eq!(names(&Config::default()), vec!["LRCLIB"]);
+        assert_eq!(names(&Config { netease_lyrics: true, ..Config::default() }), vec!["LRCLIB", "NetEase"]);
+        assert_eq!(names(&Config { netease_word_timing: true, ..Config::default() }), vec!["NetEase", "LRCLIB"]);
+        assert_eq!(
+            names(&Config { netease_word_timing: true, netease_lyrics: true, ..Config::default() }),
+            vec!["NetEase", "LRCLIB", "NetEase"]
+        );
     }
 }

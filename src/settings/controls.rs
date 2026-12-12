@@ -24,6 +24,7 @@ pub(super) enum Tg {
     StartWithWindows,
     Traditional,
     NetEase,
+    NetEaseWordTiming,
     TapUndoRewinds,
     TapFromStart,
     CheckUpdates,

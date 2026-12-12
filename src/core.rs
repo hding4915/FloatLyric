@@ -1168,6 +1168,64 @@ mod lookup_tests {
         assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&none, &netease]).map(|f| f.0), Some(Lyrics::Plain("netease words".into())));
     }
 
+    fn synced_words(text: &str) -> Lyrics {
+        Lyrics::Synced {
+            lines: vec![Line {
+                time_ms: 1_000,
+                text: text.into(),
+                words: vec![
+                    crate::lrc::Word { delay_ms: 0, text: text.into() },
+                    crate::lrc::Word { delay_ms: 500, text: String::new() },
+                ],
+            }],
+            offset_ms: 0,
+        }
+    }
+
+    #[test]
+    fn word_timing_source_beats_lrclib_when_enabled_and_local_lyrics_still_win() {
+        let answer = |lyrics| FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![candidate("Song", 200_000, lyrics)])],
+            ..Default::default()
+        };
+        let yrc = synced_words("netease yrc");
+        let lrclib_synced = synced("lrclib synced");
+        let netease_synced = synced("netease synced");
+        let plain = Lyrics::Plain("plain".into());
+
+        // Toggle on: NetEase Word Timing beats LRCLIB Synced, and caches the result.
+        let store = FakeStore::default();
+        let (ne_yrc, lrclib, ne_lrc) = (answer(yrc.clone()), answer(lrclib_synced.clone()), answer(netease_synced.clone()));
+        assert_eq!(lookup(&track("Song"), &store, &[&ne_yrc, &lrclib, &ne_lrc]).map(|f| f.0), Some(yrc.clone()));
+        assert!(lrclib.searches.borrow().is_empty(), "LRCLIB skipped once Word Timing matched");
+        assert_eq!(store.load(&track("Song")), Some(yrc.clone()));
+
+        // Local Lyrics still win over NetEase Word Timing without hitting any online source.
+        let local = FakeStore::default();
+        local.save(&track("Song"), &synced("local"));
+        let ne_yrc = answer(yrc.clone());
+        assert_eq!(lookup(&track("Song"), &local, &[&ne_yrc, &lrclib]).map(|f| f.0), Some(synced("local")));
+        assert!(ne_yrc.searches.borrow().is_empty());
+
+        // When NetEase has no Word Timing, falls through to LRCLIB Synced.
+        let (no_yrc, lrclib) = (FakeLrclib::default(), answer(lrclib_synced.clone()));
+        assert_eq!(lookup(&track("Song"), &FakeStore::default(), &[&no_yrc, &lrclib]).map(|f| f.0), Some(lrclib_synced.clone()));
+
+        // "Next candidate" follows the same order: NetEase Word Timing → LRCLIB Synced → NetEase Synced → Plain.
+        let lrclib_both = FakeLrclib {
+            answers: vec![(("Song", Some("Artist")), vec![
+                candidate("Song", 200_000, plain.clone()),
+                candidate("Song", 200_000, lrclib_synced.clone()),
+            ])],
+            ..Default::default()
+        };
+        let (ne_yrc, ne_lrc) = (answer(yrc.clone()), answer(netease_synced.clone()));
+        assert_eq!(
+            candidates(&track("Song"), &[&ne_yrc, &lrclib_both, &ne_lrc]),
+            vec![yrc, lrclib_synced, netease_synced, plain]
+        );
+    }
+
     #[test]
     fn nothing_found_caches_nothing() {
         let store = FakeStore::default();

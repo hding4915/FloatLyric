@@ -128,6 +128,7 @@ impl Ui {
                 Tg::AnyPlayer => self.set(|c| c.any_player = !c.any_player),
                 Tg::Traditional => self.set(|c| c.traditional_chinese = !c.traditional_chinese),
                 Tg::NetEase => self.set(|c| c.netease_lyrics = !c.netease_lyrics),
+                Tg::NetEaseWordTiming => self.set(|c| c.netease_word_timing = !c.netease_word_timing),
                 Tg::TapUndoRewinds => self.set(|c| c.tap_undo_rewinds = !c.tap_undo_rewinds),
                 Tg::TapFromStart => self.set(|c| c.tap_sync_from_start = !c.tap_sync_from_start),
                 Tg::CheckUpdates => self.set(|c| c.check_updates = !c.check_updates),

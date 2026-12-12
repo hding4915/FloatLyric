@@ -43,6 +43,8 @@ pub struct Config {
     pub traditional_chinese: bool,
     /// Search NetEase Cloud Music's unofficial API when LRCLIB has no Synced Lyrics.
     pub netease_lyrics: bool,
+    /// Ask NetEase Cloud Music's unofficial API for word-timed lyrics for every track, before LRCLIB.
+    pub netease_word_timing: bool,
     /// Tap Sync undo rewinds the player to a second before the line before the undone one.
     pub tap_undo_rewinds: bool,
     /// Entering Tap Sync rewinds the player to the start of the track.
@@ -140,6 +142,7 @@ impl Default for Config {
             language: Language::System,
             traditional_chinese: true,
             netease_lyrics: false,
+            netease_word_timing: false,
             tap_undo_rewinds: true,
             tap_sync_from_start: false,
             check_updates: true,
@@ -396,7 +399,7 @@ mod tests {
     fn settings_window_keys_default_and_invalid_values_fall_back() {
         let c = Config::default();
         assert_eq!((c.theme, c.language), (Theme::System, Language::System));
-        assert!(c.traditional_chinese && !c.netease_lyrics && c.tap_undo_rewinds && !c.tap_sync_from_start && c.check_updates);
+        assert!(c.traditional_chinese && !c.netease_lyrics && !c.netease_word_timing && c.tap_undo_rewinds && !c.tap_sync_from_start && c.check_updates);
         let c = Config::parse("theme = \"dark\"
 language = \"zh-TW\"
 traditional_chinese = false
@@ -418,6 +421,14 @@ language = \"fr\"").unwrap();
         assert!(!Config::parse("hide_when_paused = true").unwrap().any_player, "an older config.toml keeps Spotify only");
         assert!(Config::parse("any_player = true").unwrap().any_player);
         assert!(Config::parse(&Config::default().to_toml()).unwrap().any_player, "the written default survives a reload");
+    }
+
+    #[test]
+    fn netease_word_timing_defaults_to_off_and_persists() {
+        assert!(!Config::default().netease_word_timing, "off for new installs");
+        assert!(!Config::parse("hide_when_paused = true").unwrap().netease_word_timing, "off for existing configs");
+        let on = Config { netease_word_timing: true, ..Config::default() };
+        assert!(Config::parse(&on.to_toml()).unwrap().netease_word_timing, "survives a reload");
     }
 
     #[test]
