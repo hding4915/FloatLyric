@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -645,7 +645,20 @@ impl LyricBar {
                 if let Some((layout, _)) = &lyric {
                     let shadow_brush = t.CreateSolidColorBrush(&shadow, None)?;
                     let soft = [(-0.5, 0.5), (0.5, 0.5), (0.0, 1.0), (0.0, 1.5)];
-                    shadowed(Vector2 { x: rect.left + PAD_X, y: top + PAD_Y }, layout, &fg.cast()?, &shadow_brush.cast()?, &soft, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    let at = Vector2 { x: rect.left + PAD_X, y: top + PAD_Y };
+                    match text.sung {
+                        None => shadowed(at, layout, &fg.cast()?, &shadow_brush.cast()?, &soft, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT),
+                        // Word Timing: the whole line dimmed, then the sung part over it in full colour.
+                        Some(sung) => {
+                            let unsung = t.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 0.5 }, None)?;
+                            shadowed(at, layout, &unsung.cast()?, &shadow_brush.cast()?, &soft, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                            for clip in sung_clips(layout, sung, at)? {
+                                t.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                                t.DrawTextLayout(at, layout, &fg, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                                t.PopAxisAlignedClip();
+                            }
+                        }
+                    }
                 }
 
                 // Track Info is small: nearly opaque text and one crisp 1-DIP shadow, not a dimmed colour.
@@ -867,6 +880,23 @@ fn lyric_layout(dwrite: &IDWriteFactory, format: &IDWriteTextFormat, text: &str,
         layout.SetMaxHeight(height)?; // past it, the trimming set in `text_format` ends the last line with "…"
         Ok((layout, height))
     }
+}
+
+/// Where the sung part of a lyric layout drawn at `at` is, `sung` UTF-16 units in: every row above
+/// the one being sung, and that row up to the fill point, part way through its character.
+fn sung_clips(layout: &IDWriteTextLayout, sung: f32, at: Vector2) -> Result<Vec<D2D_RECT_F>> {
+    let wide = f32::MAX / 4.0; // rows are centred, so clip by height and fill point only
+    let unit = sung.floor() as u32;
+    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+    unsafe { layout.HitTestTextPosition(unit, false, &mut x, &mut y, &mut m)? };
+    if m.length == 0 {
+        return Ok(vec![D2D_RECT_F { left: -wide, top: -wide, right: wide, bottom: wide }]); // past the end: all of it
+    }
+    let fill = at.x + m.left + (sung - unit as f32) * m.width;
+    Ok(vec![
+        D2D_RECT_F { left: -wide, top: -wide, right: wide, bottom: at.y + m.top },
+        D2D_RECT_F { left: -wide, top: at.y + m.top, right: fill, bottom: at.y + m.top + m.height },
+    ])
 }
 
 fn text_format(dwrite: &IDWriteFactory, config: &Config) -> Result<IDWriteTextFormat> {

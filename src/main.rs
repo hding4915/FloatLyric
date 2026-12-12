@@ -347,7 +347,7 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
     }
     loop {
         let lang = Lang::resolve(config.config.language);
-        let tick = last_tick.is_none_or(|t| t.elapsed() >= Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 }));
+        let tick = last_tick.is_none_or(|t| t.elapsed() >= Duration::from_millis(if animating(&lyric_bar, &shown) { 33 } else { 100 }));
         if tick {
             last_tick = Some(Instant::now());
         }
@@ -669,9 +669,8 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
         if settings::is_open() {
             settings::update(view(&config, &store, &core, &lyric_bar, &source, &hotkey_problem, &models_cache, &update_status));
         }
-        // ~30 fps only while Track Info scrolls; otherwise idle CPU stays where it was.
         // shortcut: each frame redraws the whole bar (~5% of a core); cache the box and redraw only the marquee if that matters.
-        let period = Duration::from_millis(if lyric_bar.scrolling() { 33 } else { 100 });
+        let period = Duration::from_millis(if animating(&lyric_bar, &shown) { 33 } else { 100 });
         bar::wait(period.saturating_sub(last_tick.map_or(Duration::ZERO, |t| t.elapsed())));
     }
 }
@@ -723,6 +722,11 @@ fn view(
     }
 }
 
+/// ~30 fps while Track Info scrolls or a line fills word by word; otherwise idle CPU stays where it was.
+fn animating(lyric_bar: &bar::LyricBar, shown: &Option<Option<core::BarText>>) -> bool {
+    lyric_bar.scrolling() || matches!(shown, Some(Some(t)) if t.sung.is_some())
+}
+
 /// The bar's text in Traditional Chinese, converted for display only (#33). Japanese (any kana in
 /// the lyrics or Track Info) is left alone, since its kanji are not Simplified Chinese.
 fn traditional(text: core::BarText, lyrics: Option<&floatlyric::lrc::Lyrics>) -> core::BarText {
@@ -737,7 +741,8 @@ fn traditional(text: core::BarText, lyrics: Option<&floatlyric::lrc::Lyrics>) ->
     if japanese {
         return text;
     }
-    core::BarText { lyric: text.lyric.map(|l| to_traditional(&l)), info: to_traditional(&text.info) }
+    // one-to-one per UTF-16 unit, so `sung` still points at the same characters
+    core::BarText { lyric: text.lyric.map(|l| to_traditional(&l)), info: to_traditional(&text.info), ..text }
 }
 
 /// A web search for the track's lyrics, for when no source has them: the user copies them from
@@ -767,13 +772,18 @@ mod tests {
 
     #[test]
     fn simplified_lyrics_show_traditional_but_japanese_is_left_alone() {
-        let bar = |lyric: &str, info: &str| core::BarText { lyric: Some(lyric.into()), info: info.into() };
+        let bar = |lyric: &str, info: &str| core::BarText { lyric: Some(lyric.into()), info: info.into(), sung: None };
         let chinese = Lyrics::Plain("风起时
 谁在山外等".into());
         assert_eq!(traditional(bar("风起时", "尘外客 · 鸣潮"), Some(&chinese)), bar("風起時", "塵外客 · 鳴潮"));
         // a kanji-only line of a Japanese song: the kana elsewhere in the lyrics keep it as is
         let japanese = Lyrics::Synced { lines: vec![Line::new(0, "国境"), Line::new(1, "雪国であった")], offset_ms: 0 };
         assert_eq!(traditional(bar("国境", "雪国 · 歌手"), Some(&japanese)), bar("国境", "雪国 · 歌手"));
+        // Word Timing's fill position still lands on the same characters after conversion
+        let sung = core::BarText { sung: Some(2.5), ..bar("风起时 谁在山外等", "") };
+        let shown = traditional(sung, Some(&chinese));
+        assert_eq!((shown.lyric.as_deref(), shown.sung), (Some("風起時 誰在山外等"), Some(2.5)));
+        assert_eq!(shown.lyric.unwrap().encode_utf16().count(), "风起时 谁在山外等".encode_utf16().count());
     }
 
     /// A stub Lyric Extractor (a .cmd script) in a fresh temp folder that also holds the Lyrics Folder.

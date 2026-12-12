@@ -32,6 +32,9 @@ pub struct BarText {
     pub lyric: Option<String>,
     /// Track Info: title · artist, and · album when there is one.
     pub info: String,
+    /// With Word Timing: how far through `lyric` the singing is, in UTF-16 units, filled smoothly
+    /// within a word; the Lyric Bar draws up to there in full colour and the rest dimmed.
+    pub sung: Option<f32>,
 }
 
 impl NowPlaying {
@@ -425,12 +428,16 @@ impl Core {
             _ if n.album.is_empty() => format!("{} · {}", n.track.title, n.track.artist),
             _ => format!("{} · {} · {}", n.track.title, n.track.artist, n.album),
         };
-        let lyric = if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
-            Some(format!("▶ {}", lines[taps.len()].text))
+        let (lyric, sung) = if let (Some(taps), Some(lines)) = (&self.taps, &self.lyrics) {
+            (Some(format!("▶ {}", lines[taps.len()].text)), None)
+        } else if let Some(i) = self.sung_line(now_ms) {
+            let lines = self.lyrics.as_ref().unwrap();
+            let position = n.position_at(now_ms) + self.offset_ms.unwrap_or(0);
+            (Some(lines[i].text.clone()), lines[i].sung_progress(position, lines.get(i + 1).map(|l| l.time_ms)))
         } else {
-            self.sung_line(now_ms).map(|i| self.lyrics.as_ref().unwrap()[i].text.clone())
+            (None, None)
         };
-        Some(BarText { lyric, info })
+        Some(BarText { lyric, info, sung })
     }
 
     /// Index of the line being sung at `now_ms` (Offset applied), in the current lines.
@@ -525,7 +532,7 @@ mod tests {
         let mut core = Core::default();
         core.handle(playing("Song", 0, 0));
         core.handle(lyrics("Song"));
-        assert_eq!(core.display(1_000), Some(BarText { lyric: Some("Song one".into()), info: "Song · Artist".into() }));
+        assert_eq!(core.display(1_000), Some(BarText { lyric: Some("Song one".into()), info: "Song · Artist".into(), sung: None }));
         core.handle(Event::NowPlaying(Some(NowPlaying { album: "Album".into(), track: track("Song"), position_ms: 0, updated_at_ms: 0, playing: true })));
         assert_eq!(core.display(1_000).unwrap().info, "Song · Artist · Album");
     }
@@ -564,6 +571,41 @@ mod tests {
         assert_eq!(shown(&core, 2_100).as_deref(), Some("Song three"));
         core.handle(playing("Song", 1_200, 3_000)); // seek back
         assert_eq!(shown(&core, 3_100).as_deref(), Some("Song one"));
+    }
+
+    /// How far the bar fills the lyric at `now_ms`, as (lyric, sung).
+    fn sung(core: &Core, now_ms: i64) -> (Option<String>, Option<f32>) {
+        core.display(now_ms).map_or((None, None), |d| (d.lyric, d.sung))
+    }
+
+    #[test]
+    fn word_timing_fills_the_line_as_it_is_sung_and_follows_the_offset_and_pausing() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        let lrc = "[00:01.00]<00:01.00>ab <00:02.00>cd
+[00:05.00]plain line
+";
+        core.handle(Event::LyricsResolved(track("Song"), Lyrics::from_lrc(lrc)));
+        assert_eq!(sung(&core, 1_500), (Some("ab cd".into()), Some(1.0)), "halfway through ab");
+        assert_eq!(sung(&core, 3_500), (Some("ab cd".into()), Some(4.0)), "cd lasts until the next line: halfway");
+        assert_eq!(sung(&core, 6_000), (Some("plain line".into()), None), "a line without Word Timing");
+
+        core.handle(Event::ShiftOffset(500)); // shows everything 0.5 s sooner
+        assert_eq!(sung(&core, 1_000).1, Some(1.0));
+
+        let paused = NowPlaying { album: String::new(), track: track("Song"), position_ms: 1_000, updated_at_ms: 1_000, playing: false };
+        core.handle(Event::NowPlaying(Some(paused)));
+        assert_eq!(sung(&core, 60_000).1, Some(1.0), "paused: the fill stays put");
+    }
+
+    #[test]
+    fn tap_sync_shows_no_word_fill() {
+        let mut core = Core::default();
+        core.handle(playing("Song", 0, 0));
+        core.handle(Event::LyricsResolved(track("Song"), Lyrics::from_lrc("[00:01.00]<00:01.00>ab <00:02.00>cd
+")));
+        core.handle(Event::TapSync);
+        assert_eq!(sung(&core, 1_500), (Some("▶ ab cd".into()), None));
     }
 
     #[test]
