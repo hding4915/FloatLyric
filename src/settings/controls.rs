@@ -20,6 +20,7 @@ pub(super) enum Tg {
     ShowBar,
     Locked,
     HideWhenPaused,
+    AnyPlayer,
     StartWithWindows,
     Traditional,
     NetEase,

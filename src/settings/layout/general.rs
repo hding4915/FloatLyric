@@ -16,6 +16,7 @@ impl L<'_> {
             l.row(l.t(S::ShowBar), None, l.toggle(Tg::ShowBar, shown));
             l.row(l.t(S::Locked), Some((l.t(S::LockedHint).into(), St::Dim)), l.toggle(Tg::Locked, locked));
             l.row(l.t(S::HideWhenPaused), None, l.toggle(Tg::HideWhenPaused, hide));
+            l.row(l.t(S::AnyPlayer), Some((l.t(S::AnyPlayerHint).into(), St::Dim)), l.toggle(Tg::AnyPlayer, c.any_player));
             l.row(l.t(S::StartWithWindows), None, l.toggle(Tg::StartWithWindows, start));
         });
         self.group_title(self.t(S::Appearance));
