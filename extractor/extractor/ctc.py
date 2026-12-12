@@ -14,8 +14,15 @@ CHUNK_SECONDS = 30
 OVERLAP_SECONDS = 2
 CONSENSUS_MAX_GAP = 1.2
 # Per-language thresholds on mean CTC token probability (zh/ja have ~3k-4k homophone classes);
-# tuned on Dev NetEase word-level references (en: 0.3->0.5, ja: 0.05->0.01; zh kept at 0.005 with no Dev zh refs).
-CTC_WORD_CONFIDENCE: dict[str, float] = {"en": 0.5, "zh": 0.005, "ja": 0.01}
+# tuned on the 15-song Word Dev set (en: 0.5->0.4, ja: 0.01->0.003; zh kept at 0.005).
+CTC_WORD_CONFIDENCE: dict[str, float] = {"en": 0.4, "zh": 0.005, "ja": 0.003}
+# Vocal-sustain RMS end-time extension after the last CTC token spike (en/zh/ja).
+SUSTAIN_REL_FLOOR = 0.15
+SUSTAIN_ABS_FLOOR = 0.012
+SUSTAIN_MAX_EXT_SECONDS = 2.0
+SUSTAIN_HOP_SECONDS = 0.02
+SUSTAIN_WIN_SECONDS = 0.05
+SUSTAIN_HANG_SECONDS = 0.08
 
 CTC_MODELS: dict[str, str] = {
     "en": "facebook/hubert-large-ls960-ft",
@@ -378,41 +385,89 @@ def align_ctc(
                 prev_t = t
             words = tuple(built)
         timed.append(TimedLine(start_t, end_t, line, words))
+    wav_np = wav.numpy()
+    total_s = len(wav_np) / SAMPLE_RATE
+    for i, item in enumerate(timed):
+        if item.end <= item.start:
+            continue
+        next_start = timed[i + 1].start if i + 1 < len(timed) else total_s
+        ext_end = _extend_end_rms(wav_np, item.start, item.end, next_start)
+        if ext_end > item.end:
+            timed[i] = TimedLine(item.start, ext_end, item.text, item.words)
     return timed
 
 
-def _map_words(
-    words: tuple[tuple[float, str], ...],
-    old_start: float,
-    old_end: float,
-    new_start: float,
-    new_end: float,
-) -> tuple[tuple[float, str], ...]:
+def _extend_end_rms(
+    audio: Any,
+    line_start: float,
+    end_t: float,
+    next_start: float,
+) -> float:
+    """Extend a line's CTC end time forward through sustained vocal energy until silence or `next_start`."""
+    import numpy as np
+
+    total_s = len(audio) / SAMPLE_RATE
+    limit = min(total_s, next_start, end_t + SUSTAIN_MAX_EXT_SECONDS)
+    if limit <= end_t + SUSTAIN_HOP_SECONDS:
+        return end_t
+    s0 = max(0, int(line_start * SAMPLE_RATE))
+    e0 = min(len(audio), max(s0 + int(0.1 * SAMPLE_RATE), int(end_t * SAMPLE_RATE)))
+    seg = audio[s0:e0]
+    if len(seg) == 0:
+        return end_t
+    win = int(SUSTAIN_WIN_SECONDS * SAMPLE_RATE)
+    hop = int(SUSTAIN_HOP_SECONDS * SAMPLE_RATE)
+    if len(seg) >= win:
+        frames = [float(np.sqrt(np.mean(seg[j : j + win] ** 2))) for j in range(0, len(seg) - win + 1, hop)]
+        ref_rms = sorted(frames)[int(len(frames) * 0.75)]
+    else:
+        ref_rms = float(np.sqrt(np.mean(seg**2)))
+    thresh = max(SUSTAIN_ABS_FLOOR, ref_rms * SUSTAIN_REL_FLOOR)
+
+    last_voiced = end_t
+    silent_run = 0.0
+    t = end_t
+    while t + SUSTAIN_HOP_SECONDS <= limit:
+        i0 = int(t * SAMPLE_RATE)
+        i1 = min(len(audio), i0 + win)
+        if i1 <= i0:
+            break
+        rms = float(np.sqrt(np.mean(audio[i0:i1] ** 2)))
+        if rms >= thresh:
+            last_voiced = t + SUSTAIN_HOP_SECONDS
+            silent_run = 0.0
+        else:
+            silent_run += SUSTAIN_HOP_SECONDS
+            if silent_run >= SUSTAIN_HANG_SECONDS:
+                break
+        t += SUSTAIN_HOP_SECONDS
+    return min(limit, last_voiced)
+
+
+def _clamp_words(words: tuple[tuple[float, str], ...], start: float, end: float) -> tuple[tuple[float, str], ...]:
     if not words:
         return ()
-    old_span = old_end - old_start
-    new_span = max(0.0, new_end - new_start)
-    mapped: list[tuple[float, str]] = []
-    prev = new_start
+    clamped: list[tuple[float, str]] = []
+    prev = start
     for t, text in words:
-        mt = new_start + ((t - old_start) / old_span) * new_span if old_span > 0 else new_start
-        mt = max(prev, min(new_end, mt))
-        mapped.append((mt, text))
-        prev = mt
-    return tuple(mapped)
+        t = max(prev, min(end, t))
+        clamped.append((t, text))
+        prev = t
+    return tuple(clamped)
 
 
 def fuse_whisper_ctc(whisper_timed: Timed, ctc_timed: Timed, *, max_gap: float = CONSENSUS_MAX_GAP) -> Timed:
     """Average Whisper and CTC line starts when they agree within `max_gap` to cancel opposite biases.
-    Lines where they disagreed (or either side had untrusted words) drop Word Timing."""
+    Keeps CTC's frame-locked word starts (clamped, not stretched) and vocal-sustain line end when
+    both models agree; drops Word Timing when they disagree or CTC's words are untrusted."""
     out: Timed = []
     for w_line, c_line in zip(whisper_timed, ctc_timed):
         ws, we, line = w_line.start, w_line.end, w_line.text
         cs, ce = c_line.start, c_line.end
         if abs(cs - ws) <= max_gap:
             start = 0.5 * (cs + ws)
-            end = max(start, 0.5 * (ce + we))
-            words = _map_words(c_line.words, cs, ce, start, end) if (w_line.words and c_line.words) else ()
+            end = max(start, ce)
+            words = _clamp_words(c_line.words, start, end)
             out.append(TimedLine(start, end, line, words))
         else:
             out.append(TimedLine(ws, we, line))
@@ -421,6 +476,5 @@ def fuse_whisper_ctc(whisper_timed: Timed, ctc_timed: Timed, *, max_gap: float =
         if out[i].start < out[i - 1].start:
             s = out[i - 1].start
             e = max(s, out[i].end)
-            words = _map_words(out[i].words, out[i].start, out[i].end, s, e) if out[i].words else ()
-            out[i] = TimedLine(s, e, out[i].text, words)
+            out[i] = TimedLine(s, e, out[i].text, _clamp_words(out[i].words, s, e))
     return out
