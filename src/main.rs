@@ -1,4 +1,4 @@
-//! FloatLyric: feeds Spotify's Now Playing and lyrics through the core and draws the Lyric Bar.
+//! FloatLyric: feeds the player's Now Playing and lyrics through the core and draws the Lyric Bar.
 // Release has no console window; quit from the Menu. Debug keeps it for eprintln! output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -547,8 +547,8 @@ fn run(media: impl MediaSource, sources: &'static [&'static (dyn LyricSource + S
             shown = None;
         }
 
-        // Spotify is polled on the tick; typing or dragging in the Settings Window wakes the loop more often.
-        events.extend(rx.try_iter().chain(tick.then(|| Event::NowPlaying(media.now_playing()))));
+        // The player is polled on the tick; typing or dragging in the Settings Window wakes the loop more often.
+        events.extend(rx.try_iter().chain(tick.then(|| Event::NowPlaying(media.now_playing(config.config.any_player)))));
         for event in events {
             for effect in core.handle(event) {
                 match effect {

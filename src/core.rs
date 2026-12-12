@@ -9,10 +9,11 @@ use crate::lrc::{Line, Lyrics};
 pub struct Track {
     pub title: String,
     pub artist: String,
+    /// 0: the player reports no timeline, so lyrics are never looked up or shown for it.
     pub duration_ms: i64,
 }
 
-/// One snapshot of Spotify's session, as the MediaSource reports it.
+/// One snapshot of the followed player's session, as the MediaSource reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NowPlaying {
     pub track: Track,
@@ -42,7 +43,7 @@ impl NowPlaying {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// `None`: no Spotify session.
+    /// `None`: no session followed.
     NowPlaying(Option<NowPlaying>),
     /// `None`: no lyrics found for this track.
     LyricsResolved(Track, Option<Lyrics>),
@@ -88,11 +89,11 @@ pub enum Effect {
     Seek(i64),
 }
 
-/// Port: where Now Playing comes from (SMTC, filtered to Spotify).
+/// Port: where Now Playing comes from (SMTC: Spotify's session, or with `any_player` any player's).
 pub trait MediaSource {
-    /// `None`: no Spotify session, or nothing loaded in it.
-    fn now_playing(&self) -> Option<NowPlaying>;
-    /// Moves Spotify's playback position (Tap Sync undo, the Timing tab). Best effort.
+    /// `None`: no session followed, or nothing loaded in it.
+    fn now_playing(&self, any_player: bool) -> Option<NowPlaying>;
+    /// Moves the playback position of the player last read (Tap Sync undo, the Timing tab). Best effort.
     fn seek(&self, position_ms: i64);
 }
 
@@ -255,7 +256,8 @@ impl Core {
                     self.taps = None;
                 }
                 match &self.now_playing {
-                    Some(n) if changed => vec![Effect::FetchLyrics(n.track.clone())],
+                    // No duration, no timeline: lyrics would show at a position the player never reports.
+                    Some(n) if changed && n.track.duration_ms > 0 => vec![Effect::FetchLyrics(n.track.clone())],
                     _ => vec![],
                 }
             }
@@ -367,7 +369,7 @@ impl Core {
         }
     }
 
-    /// The track Spotify is playing.
+    /// The track the followed player is playing.
     pub fn track(&self) -> Option<&Track> {
         self.now_playing.as_ref().map(|n| &n.track)
     }
@@ -932,6 +934,19 @@ four"));
         core.handle(lyrics("Song"));
         core.handle(Event::NowPlaying(None));
         assert_eq!(shown(&core, 2_000), None);
+    }
+
+    #[test]
+    fn a_track_without_a_timeline_shows_only_track_info_and_looks_up_nothing() {
+        let mut core = Core::default();
+        let untimed = Track { duration_ms: 0, ..track("Video") };
+        let np = NowPlaying { album: String::new(), track: untimed.clone(), position_ms: 0, updated_at_ms: 0, playing: true };
+        assert_eq!(core.handle(Event::NowPlaying(Some(np.clone()))), vec![]);
+        assert_eq!(shown(&core, 60_000).as_deref(), Some("[Video · Artist]"));
+        assert_eq!(core.handle(Event::NowPlaying(Some(np))), vec![], "nor on the next read");
+
+        let timed = NowPlaying { album: String::new(), track: track("Video"), position_ms: 0, updated_at_ms: 0, playing: true };
+        assert_eq!(core.handle(Event::NowPlaying(Some(timed))), vec![Effect::FetchLyrics(track("Video"))], "once a duration arrives");
     }
 
     #[test]
