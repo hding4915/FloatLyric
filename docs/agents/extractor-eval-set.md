@@ -124,6 +124,24 @@ Measured via `eval.py --cached` on the 15-song Word Dev set (`CTC_WORD_CONFIDENC
 | **ja subtotal** | ja | 1660/2125 (78%) | — | 0.09s | 74% | 83% | 91% | 63% |
 | **Overall** | all | 5036/5886 (86%) | — | 0.05s | 87% | 92% | 96% | 56% |
 
+### Word Timing Optimization (2026-12-12, #51 Phase 2)
+
+Changes in `extractor/extractor/ctc.py`:
+1. Added `_extend_end_rms` vocal-sustain RMS tracking in `align_ctc` (`rel=0.15, abs=0.012, max=2.0s, hang=0.08s`) so trailing `<end>` tags follow sustained vocal endings instead of stopping at the last CTC token spike.
+2. Replaced `_map_words` linear stretching in `fuse_whisper_ctc` with `_clamp_words` (preserving CTC's frame-locked word starts and vocal-sustain `ce` on line-start consensus, without dropping when Whisper's word tags are absent).
+3. Retuned `CTC_WORD_CONFIDENCE` on the 15-song Word Dev set (`en`: `0.5 → 0.4`, `zh`: `0.005`, `ja`: `0.01 → 0.003`).
+
+| Split / Group | Words (Cov) | Word med | Word ≤0.2s | Word ≤0.3s | Word ≤0.5s | End ≤0.5s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dev `en` (5 songs) | 1272/1460 (87%) | 0.03s | 94% | 96% | 97% (min 93%) | 76% |
+| Dev `zh` (5 songs) | 2199/2301 (96%) | 0.03s | 97% | 98% | 99% (min 98%) | 90% |
+| Dev `ja` (5 songs) | 1866/2125 (88%) | 0.04s | 82% | 87% | 93% (min 91%) | 85% |
+| **Dev Overall (15)** | **5337/5886 (91%)** | **0.03s** | **91%** | **94%** | **96%** | **84%** |
+| Holdout `en` (3 songs) | 1298/1373 (95%) | 0.03s | 95% | 98% | 99% (min 97%) | 91% |
+| Holdout `zh` (3 songs) | 1033/1139 (91%) | 0.03s | 96% | 98% | 98% (min 98%) | 73% |
+| Holdout `ja` (3 songs) | 1436/1573 (91%) | 0.03s | 92% | 95% | 97% (min 95%) | 94% |
+| **Holdout Overall (9)** | **3767/4085 (92%)** | **0.03s** | **94%** | **97%** | **98%** | **87%** |
+
 ### Trust Threshold Tuning (2026-12-12, #49)
 
 Tuned `CTC_WORD_CONFIDENCE` on the original 5-song Dev set (`en`: `0.3 → 0.5`, `ja`: `0.05 → 0.01`; `zh` kept at `0.005`; Whisper `WORD_CONFIDENCE` kept at `0.3`):

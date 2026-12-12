@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from extractor.__main__ import main, parse_args
 from extractor.align import AlignmentError, line_start, list_models, missing_models, patch_failed_lines, resolve_device, unsure_runs
-from extractor.ctc import fuse_whisper_ctc
+from extractor.ctc import SAMPLE_RATE, _extend_end_rms, fuse_whisper_ctc
 from extractor.lyrics import TimedLine
 
 
@@ -49,40 +49,50 @@ class LineTimingTests(unittest.TestCase):
         # High-confidence neighbour (>0.35) is not pulled into the run.
         self.assertEqual(unsure_runs([0.9, 0.2, 0.80, 0.8], silent=[False, True, False, False]), [(1, 2)])
 
-    def test_fuse_whisper_ctc_averages_close_lines_and_keeps_whisper_on_large_gaps(self):
+    def test_fuse_whisper_ctc_averages_close_lines_and_keeps_ctc_words_and_end(self):
         whisp = [
             TimedLine(10.0, 12.0, "風起", ((10.0, "風"), (11.0, "起"))),
             TimedLine(20.0, 22.0, "霧散", ((20.0, "霧"), (21.0, "散"))),
             TimedLine(30.0, 32.0, "雲開", ((30.0, "雲"), (31.0, "開"))),
         ]
         ctc = [
-            TimedLine(10.4, 12.4, "風起", ((10.4, "風"), (11.4, "起"))),
+            TimedLine(10.4, 12.8, "風起", ((10.4, "風"), (11.4, "起"))),
             TimedLine(23.0, 25.0, "霧散", ((23.0, "霧"), (24.0, "散"))),
-            TimedLine(30.6, 32.6, "雲開", ((30.6, "雲"), (31.6, "開"))),
+            TimedLine(30.6, 33.0, "雲開", ((30.6, "雲"), (31.6, "開"))),
         ]
         fused = fuse_whisper_ctc(whisp, ctc)
-        self.assertEqual([(l.start, l.end, l.text) for l in fused], [(10.2, 12.2, "風起"), (20.0, 22.0, "霧散"), (30.3, 32.3, "雲開")])
-        self.assertEqual([w for _, w in fused[0].words], ["風", "起"])
-        self.assertAlmostEqual(fused[0].words[0][0], 10.2)
-        self.assertAlmostEqual(fused[0].words[1][0], 11.2)
+        self.assertEqual([(l.start, l.end, l.text) for l in fused], [(10.2, 12.8, "風起"), (20.0, 22.0, "霧散"), (30.3, 33.0, "雲開")])
+        # Keeps CTC's frame-locked word starts without linear stretching.
+        self.assertEqual(fused[0].words, ((10.4, "風"), (11.4, "起")))
         # Disagreed and not fused: Word Timing is dropped.
         self.assertEqual(fused[1].words, ())
-        self.assertEqual([w for _, w in fused[2].words], ["雲", "開"])
-        self.assertAlmostEqual(fused[2].words[0][0], 30.3)
-        self.assertAlmostEqual(fused[2].words[1][0], 31.3)
+        self.assertEqual(fused[2].words, ((30.6, "雲"), (31.6, "開")))
 
-    def test_fuse_whisper_ctc_drops_words_when_either_side_is_untrusted(self):
+    def test_fuse_whisper_ctc_keeps_ctc_words_on_consensus_and_drops_when_ctc_untrusted(self):
         whisp = [
-            TimedLine(10.0, 12.0, "風起"),  # untrusted on Whisper side (e.g. unsure-realigned or low confidence)
+            TimedLine(10.0, 12.0, "風起"),  # Whisper words absent, but line starts agree within max_gap
             TimedLine(20.0, 22.0, "雲開", ((20.0, "雲"), (21.0, "開"))),
         ]
         ctc = [
-            TimedLine(10.2, 12.2, "風起", ((10.2, "風"), (11.2, "起"))),
-            TimedLine(20.2, 22.2, "雲開"),  # untrusted on CTC side (low confidence)
+            TimedLine(10.2, 12.5, "風起", ((10.2, "風"), (11.2, "起"))),
+            TimedLine(20.2, 22.5, "雲開"),  # untrusted on CTC side (low confidence)
         ]
         fused = fuse_whisper_ctc(whisp, ctc)
-        self.assertEqual(fused[0].words, ())
+        self.assertEqual(fused[0].words, ((10.2, "風"), (11.2, "起")))
         self.assertEqual(fused[1].words, ())
+
+    def test_extend_end_rms_tracks_vocal_sustain_and_respects_next_start(self):
+        import numpy as np
+
+        # 5 s audio: vocal sustain from 1.0s to 2.6s, silence afterwards.
+        audio = np.zeros(SAMPLE_RATE * 5, dtype=np.float32)
+        audio[int(1.0 * SAMPLE_RATE) : int(2.6 * SAMPLE_RATE)] = 0.2
+        ext = _extend_end_rms(audio, line_start=1.0, end_t=1.8, next_start=4.0)
+        self.assertGreaterEqual(ext, 2.55)
+        self.assertLessEqual(ext, 2.65)
+        # Never crosses next_start.
+        capped = _extend_end_rms(audio, line_start=1.0, end_t=1.8, next_start=2.2)
+        self.assertAlmostEqual(capped, 2.2)
 
 
 class DeviceAndModelTests(unittest.TestCase):
