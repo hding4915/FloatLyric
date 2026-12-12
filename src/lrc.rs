@@ -39,6 +39,25 @@ impl Line {
             .iter()
             .rposition(|w| self.time_ms.saturating_add(w.delay_ms) <= position_ms)
     }
+
+    /// How far through `text` the singing is at `position_ms`, in UTF-16 units (DirectWrite's text
+    /// positions). Each word fills linearly from its start to the next word's start. The last word
+    /// ends at the line's end tag, else at `next_line_ms`, else at once. `None` with no Word Timing.
+    pub fn sung_progress(&self, position_ms: i64, next_line_ms: Option<i64>) -> Option<f32> {
+        let Some(i) = self.sung_word(position_ms) else {
+            return (!self.words.is_empty()).then_some(0.0);
+        };
+        let units = |s: &str| s.encode_utf16().count() as f32;
+        let before: f32 = self.words[..i].iter().map(|w| units(&w.text)).sum();
+        let start = self.time_ms.saturating_add(self.words[i].delay_ms);
+        let end = self.words.get(i + 1).map(|w| self.time_ms.saturating_add(w.delay_ms)).or(next_line_ms);
+        let done = match end {
+            Some(end) if end > start => ((position_ms - start) as f32 / (end - start) as f32).min(1.0),
+            _ => 1.0,
+        };
+        // The spaces after a word fill with the next word's start, so a word's fill ends on its last glyph.
+        Some(before + done * units(self.words[i].text.trim_end()))
+    }
 }
 
 /// What a lookup finds: Synced Lyrics, or Plain Lyrics kept for later (Estimated Timing, Tap Sync).
@@ -345,6 +364,36 @@ mod word_tests {
             plain,
             "written back byte for byte"
         );
+    }
+
+    #[test]
+    fn sung_progress_fills_each_word_from_its_start_to_the_next() {
+        // "Hello big world": Hello at 10.0 s, big at 10.5 s, world at 11.2 s, singing ends at 12.0 s
+        let line = timed(10_000, vec![word(0, "Hello "), word(500, "big "), word(1_200, "world"), word(2_000, "")]);
+        let at = |ms| line.sung_progress(ms, Some(20_000));
+        assert_eq!(at(9_000), Some(0.0), "before the first word: all dimmed");
+        assert_eq!(at(10_000), Some(0.0));
+        assert_eq!(at(10_250), Some(2.5), "halfway through Hello's 5 letters");
+        assert_eq!(at(10_500), Some(6.0), "Hello and its space done, big starting");
+        assert_eq!(at(11_600), Some(12.5), "halfway through world");
+        assert_eq!(at(12_000), Some(15.0), "the end tag: the whole line");
+        assert_eq!(at(15_000), Some(15.0), "stays full through the break");
+        assert_eq!(Line::new(0, "plain").sung_progress(500, Some(1_000)), None);
+    }
+
+    #[test]
+    fn without_an_end_tag_the_last_word_lasts_until_the_next_line() {
+        let line = timed(0, vec![word(0, "a "), word(1_000, "long")]);
+        assert_eq!(line.sung_progress(3_000, Some(5_000)), Some(4.0), "long: 2 of its 4 s");
+        assert_eq!(line.sung_progress(3_000, None), Some(6.0), "the last line, no end known: filled at once");
+    }
+
+    #[test]
+    fn sung_progress_counts_utf16_units_per_cjk_character() {
+        let line = timed(0, vec![word(0, "風"), word(400, "起"), word(800, "時"), word(1_200, "")]);
+        assert_eq!(line.sung_progress(600, None), Some(1.5));
+        let emoji = timed(0, vec![word(0, "🎵"), word(1_000, "x")]);
+        assert_eq!(emoji.sung_progress(1_000, None), Some(3.0), "an emoji is two UTF-16 units");
     }
 
     #[test]
