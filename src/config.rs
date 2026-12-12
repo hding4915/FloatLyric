@@ -41,6 +41,8 @@ pub struct Config {
     pub language: Language,
     /// Show Simplified Chinese lyrics and Track Info in Traditional Chinese (files keep the original).
     pub traditional_chinese: bool,
+    /// Highlight the current line word by word when it has Word Timing (off: whole line, files keep tags).
+    pub word_highlight: bool,
     /// Search NetEase Cloud Music's unofficial API when LRCLIB has no Synced Lyrics.
     pub netease_lyrics: bool,
     /// Ask NetEase Cloud Music's unofficial API for word-timed lyrics for every track, before LRCLIB.
@@ -141,6 +143,7 @@ impl Default for Config {
             theme: Theme::System,
             language: Language::System,
             traditional_chinese: true,
+            word_highlight: true,
             netease_lyrics: false,
             netease_word_timing: false,
             tap_undo_rewinds: true,
@@ -429,6 +432,14 @@ language = \"fr\"").unwrap();
         assert!(!Config::parse("hide_when_paused = true").unwrap().netease_word_timing, "off for existing configs");
         let on = Config { netease_word_timing: true, ..Config::default() };
         assert!(Config::parse(&on.to_toml()).unwrap().netease_word_timing, "survives a reload");
+    }
+
+    #[test]
+    fn word_highlight_defaults_to_on_and_persists() {
+        assert!(Config::default().word_highlight, "on for new installs");
+        assert!(Config::parse("hide_when_paused = true").unwrap().word_highlight, "on for existing configs");
+        let off = Config { word_highlight: false, ..Config::default() };
+        assert!(!Config::parse(&off.to_toml()).unwrap().word_highlight, "survives a reload");
     }
 
     #[test]

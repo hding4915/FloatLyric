@@ -691,6 +691,7 @@ fn active_sources(config: &Config) -> Vec<&'static (dyn LyricSource + Sync)> {
 /// The config.toml settings the core keeps.
 fn apply_settings(core: &mut Core, config: &Config) {
     core.handle(Event::HideWhenPaused(config.hide_when_paused));
+    core.handle(Event::WordHighlight(config.word_highlight));
     core.handle(Event::TapOptions { undo_rewinds: config.tap_undo_rewinds, from_start: config.tap_sync_from_start });
     core.handle(Event::Language(Lang::resolve(config.language)));
 }

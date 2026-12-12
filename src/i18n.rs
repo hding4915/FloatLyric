@@ -105,6 +105,8 @@ strings! {
     LanguageSystem => "跟隨系統", "Follow Windows";
     Traditional => "簡體歌詞顯示為繁體", "Show Simplified Chinese as Traditional";
     TraditionalHint => "只改顯示，檔案保留原文；日文不轉換", "Display only; files keep the original; Japanese is left alone";
+    WordHighlight => "逐字高亮", "Word-by-word highlight";
+    WordHighlightHint => "關閉時以整行顯示，不逐字填色（檔案保留逐字時間軸）", "Off: show the whole line without word-by-word fill (files keep Word Timing)";
     Font => "字型", "Font";
     FontSize => "字級", "Font size";
     TextColour => "文字顏色", "Text colour";

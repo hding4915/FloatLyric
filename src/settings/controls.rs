@@ -23,6 +23,7 @@ pub(super) enum Tg {
     AnyPlayer,
     StartWithWindows,
     Traditional,
+    WordHighlight,
     NetEase,
     NetEaseWordTiming,
     TapUndoRewinds,

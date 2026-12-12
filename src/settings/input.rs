@@ -127,6 +127,7 @@ impl Ui {
                 Tg::HideWhenPaused => self.set(|c| c.hide_when_paused = !c.hide_when_paused),
                 Tg::AnyPlayer => self.set(|c| c.any_player = !c.any_player),
                 Tg::Traditional => self.set(|c| c.traditional_chinese = !c.traditional_chinese),
+                Tg::WordHighlight => self.set(|c| c.word_highlight = !c.word_highlight),
                 Tg::NetEase => self.set(|c| c.netease_lyrics = !c.netease_lyrics),
                 Tg::NetEaseWordTiming => self.set(|c| c.netease_word_timing = !c.netease_word_timing),
                 Tg::TapUndoRewinds => self.set(|c| c.tap_undo_rewinds = !c.tap_undo_rewinds),
