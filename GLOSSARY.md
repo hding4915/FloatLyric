@@ -21,7 +21,11 @@ _Avoid_: preferences, options dialog
 The folder holding Local Lyrics. The user can change it. When it changes, the user may move existing Local Lyrics over in one step. Files already present in the new folder are never overwritten.
 
 ## Now Playing
-The track Spotify is currently playing on this PC (title, artist, duration, position). FloatLyric ignores other media players.
+The track the Followed Player is currently playing on this PC (title, artist, duration, position). A track with no duration (the player reports no timeline) shows Track Info only, never lyrics.
+
+## Followed Player
+The media player whose Windows media session (SMTC) FloatLyric reads Now Playing from and seeks. By default only Spotify. With **Any Player** on (General tab): a playing player beats a paused one, then Spotify, then the one Windows itself shows as current. Seeking always moves the Followed Player.
+_Avoid_: source (that's where lyrics come from), media app
 
 ## Synced Lyrics
 Lyrics where every line has a start time. Can drive the Lyric Bar directly.
