@@ -7,8 +7,13 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Hide the Lyric Bar while Spotify is paused (it always hides when Spotify closes).
+    /// Hide the Lyric Bar while the player is paused (it always hides when the player closes).
     pub hide_when_paused: bool,
+    /// Follow any media player's SMTC session (Spotify still first), not only Spotify's. A config.toml
+    /// without the key (written before it existed) keeps Spotify only, so upgrading changes nothing;
+    /// a new install writes the default, on.
+    #[serde(default)]
+    pub any_player: bool,
     pub font: String,
     /// DIPs. The bar's height and width follow it. The mouse wheel changes it while Unlocked.
     pub font_size: f32,
@@ -38,9 +43,9 @@ pub struct Config {
     pub traditional_chinese: bool,
     /// Search NetEase Cloud Music's unofficial API when LRCLIB has no Synced Lyrics.
     pub netease_lyrics: bool,
-    /// Tap Sync undo rewinds Spotify to a second before the line before the undone one.
+    /// Tap Sync undo rewinds the player to a second before the line before the undone one.
     pub tap_undo_rewinds: bool,
-    /// Entering Tap Sync rewinds Spotify to the start of the track.
+    /// Entering Tap Sync rewinds the player to the start of the track.
     pub tap_sync_from_start: bool,
     /// Check GitHub Releases for a newer version on startup.
     pub check_updates: bool,
@@ -119,6 +124,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             hide_when_paused: false,
+            any_player: true,
             font: "Segoe UI".into(),
             font_size: 28.0,
             color: "#FFFFFF".into(),
@@ -301,7 +307,8 @@ mod tests {
 
     #[test]
     fn empty_file_gives_defaults() {
-        assert_eq!(Config::parse(""), Ok(Config::default()));
+        // any_player: a file without the key predates it, so it keeps Spotify only.
+        assert_eq!(Config::parse(""), Ok(Config { any_player: false, ..Config::default() }));
     }
 
     #[test]
@@ -403,6 +410,14 @@ language = \"fr\"").unwrap();
         assert_eq!((c.theme, c.language), (Theme::System, Language::System), "unknown values follow Windows");
         let c = Config { theme: Theme::Dark, language: Language::En, tap_sync_from_start: true, ..Config::default() };
         assert_eq!(Config::parse(&c.to_toml()), Ok(c));
+    }
+
+    #[test]
+    fn any_player_is_on_for_new_installs_and_off_for_configs_from_before_it() {
+        assert!(Config::default().any_player, "a new install writes the default");
+        assert!(!Config::parse("hide_when_paused = true").unwrap().any_player, "an older config.toml keeps Spotify only");
+        assert!(Config::parse("any_player = true").unwrap().any_player);
+        assert!(Config::parse(&Config::default().to_toml()).unwrap().any_player, "the written default survives a reload");
     }
 
     #[test]
