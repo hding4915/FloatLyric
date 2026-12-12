@@ -2,10 +2,10 @@
 
 English | [繁體中文](README.zh-TW.md)
 
-A lightweight, native Windows floating lyrics bar for Spotify — built with Rust, Win32, and Direct2D/DirectWrite.
+A lightweight, native Windows floating lyrics bar for Spotify and other media players — built with Rust, Win32, and Direct2D/DirectWrite.
 
 - **Tiny & fast**: ~3.5 MB single executable, ~30 MB RAM idle, ~0% CPU during normal lyric playback.
-- **Zero Spotify setup**: Reads track info, playback position, and seeks directly via Windows SMTC — no Spotify API keys or browser extensions required.
+- **Zero player setup**: Reads track info, playback position, and seeks directly via Windows SMTC — no Spotify API keys or browser extensions required. Follows Spotify first; with **Any player** on, also Apple Music, Windows Media Player, browsers (YouTube) and other players that show in Windows media controls.
 - **Multi-source lyrics**: Local `.lrc` folder → [LRCLIB](https://lrclib.net/) → optional NetEase Cloud Music fallback (opt-in, off by default), with automatic local caching.
 - **Built-in Settings Window**: Dark/light themes (or follow Windows), English / Traditional Chinese UI, built-in Help tab, and GitHub Releases update checker.
 
@@ -22,7 +22,7 @@ A lightweight, native Windows floating lyrics bar for Spotify — built with Rus
 - **Floating Lyric Bar**: Always-on-top translucent overlay; drag to reposition, drag side handles to resize width, scroll wheel to change font size when unlocked, and click-through when locked.
 - **Simplified → Traditional Chinese**: Optionally display Simplified Chinese lyrics and track info in Traditional Chinese without modifying the underlying `.lrc` files (automatically skipped for Japanese tracks containing kana).
 - **Edit Lyrics**: Edit `.lrc` timestamps and text directly inside the Settings Window with a live `♪` indicator for the currently sung line, candidate switching, and web search.
-- **Timing Adjustment**: Shift whole-track offset or a selected range of lines (clamped so lines never cross neighbours), and double-click any line to seek Spotify directly to that line.
+- **Timing Adjustment**: Shift whole-track offset or a selected range of lines (clamped so lines never cross neighbours), and double-click any line to seek the player directly to that line.
 - **Tap Sync**: Tap along to time plain lyrics manually, with optional rewind-on-undo and start-from-beginning.
 - **Global Hotkeys**: Record custom global shortcuts with duplicate and system-conflict detection.
 - **Optional AI Lyric Extractor**: Force-align plain lyrics against official YouTube audio using **BS-RoFormer** vocal separation (CUDA; `htdemucs` on CPU) + **HuBERT / Wav2Vec2** CTC alignment (with `faster-whisper` consensus for Chinese/Japanese), reaching **94%** (15-song Dev) / **93.5%** (8-song Holdout) lines within ≤ 0.5 s across 23 EN/ZH/JA benchmark tracks.
@@ -33,7 +33,7 @@ A lightweight, native Windows floating lyrics bar for Spotify — built with Rus
 
 1. Download `floatlyric.exe` from [GitHub Releases](../../releases).
 2. Run `floatlyric.exe` — no installer or runtime needed.
-3. Play a song in Spotify Desktop; the Lyric Bar appears automatically.
+3. Play a song in Spotify Desktop (or, with **Any player** on in Settings → General, any other player); the Lyric Bar appears automatically. A player that reports no timeline shows Track Info only.
 
 > **Note**: Because the release binary is not code-signed, Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway** to proceed, or build from source below.
 

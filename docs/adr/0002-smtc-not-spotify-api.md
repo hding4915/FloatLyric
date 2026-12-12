@@ -4,4 +4,8 @@ We read the current track and playback position from Windows' System Media Trans
 
 ## Consequences
 
-Only playback in the Spotify desktop app on this PC is visible. Phone or Spotify Connect playback on other devices is not. Lyrics come from LRCLIB, NetEase (ADR 0004) and Local Lyrics, never from Spotify's internal (ToS-restricted) lyrics endpoint.
+Only playback on this PC is visible.
+
+Update (any player): the Settings Window's **Any Player** toggle widens the filter to any SMTC session (the Followed Player, see GLOSSARY): Spotify still wins a tie, so Spotify users see the same track. Config files from before the toggle keep Spotify only; new installs turn it on. Other players' metadata is lightly normalised (YouTube "Artist - Title" and " - Topic"), and a player with no timeline gets Track Info only.
+
+With Spotify, only the Spotify desktop app is visible. Phone or Spotify Connect playback on other devices is not. Lyrics come from LRCLIB, NetEase (ADR 0004) and Local Lyrics, never from Spotify's internal (ToS-restricted) lyrics endpoint.
